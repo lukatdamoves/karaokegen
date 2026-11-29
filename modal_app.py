@@ -55,6 +55,17 @@ RENDERED_MP4_TTL_S = 2 * 3600      # 2 hours
 
 _HEX_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 
+
+def _api_secret():
+    """API key for the web endpoint. Prefer an in-process env var (CI/temp
+    deploys, no secrets on disk); fall back to a local .env for the desktop
+    app's one-click deploy. Missing key => empty secret => API fails closed."""
+    key = os.environ.get("MODAL_API_KEY", "")
+    if key:
+        return modal.Secret.from_dict({"MODAL_API_KEY": key})
+    return modal.Secret.from_dotenv()
+
+
 # Qwen ASR is loaded once per container, not once per English draft.
 _QWEN_MODEL = None
 _QWEN_PROC = None
@@ -1194,7 +1205,7 @@ def run_render(draft_job_id: str, alignment: dict, final_lyrics: str, bg_color: 
 # ---------------------------------------------------------------------------
 # FastAPI job-queue wrapper
 # ---------------------------------------------------------------------------
-@app.function(image=web_image, volumes={FILES_VOL_PATH: files_vol}, secrets=[modal.Secret.from_dotenv()])
+@app.function(image=web_image, volumes={FILES_VOL_PATH: files_vol}, secrets=[_api_secret()])
 @modal.asgi_app()
 @modal.concurrent(max_inputs=20)
 def api() -> "FastAPI":

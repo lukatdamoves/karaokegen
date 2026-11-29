@@ -1,8 +1,8 @@
 """Local FastAPI app: serves the editor UI + proxies to the Modal API.
 
 Lightweight: no torch, no GPU. Just fastapi + httpx. The browser holds the
-alignment in memory and edits LINE timings via wavesurfer.js regions
-(line-level only — no per-word editing).
+alignment in memory and edits per-word timings via one wavesurfer.js Region
+per word (word-level; the old line-level editor was replaced).
 
 Run:  uvicorn local_app.server:app --port 8765
 Binds to 127.0.0.1 only (personal use - not exposed to LAN).
@@ -26,8 +26,10 @@ from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import (
+    FileResponse, HTMLResponse, JSONResponse, StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -129,6 +131,16 @@ def _save_config_file(url: str, key: str) -> None:
                 pass
 
 
+def _host_allowed(url: str) -> bool:
+    """Only the Modal API (or loopback dev) may receive uploads/renders."""
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    return host.endswith(".modal.run") or host in ("localhost", "127.0.0.1", "::1")
+
+
 def _resolve_modal_config() -> tuple[str, str]:
     """Priority: AppData config.json > env/.env (dev only).
 
@@ -139,6 +151,11 @@ def _resolve_modal_config() -> tuple[str, str]:
     cfg = _load_config_file()
     url = (cfg.get("modal_api_url") or "").strip()
     key = (cfg.get("modal_api_key") or "").strip()
+    # A hand-edited config.json must not turn this server into an audio
+    # uploader to an arbitrary host.
+    if url and not _host_allowed(url):
+        log.warning("Ignoring non-Modal backend URL in config.json")
+        url = ""
     if url or key:
         return url, key
     if getattr(sys, "frozen", False):
@@ -167,8 +184,49 @@ MAX_AUDIO_BYTES = 100 * 1024 * 1024
 # Modal, so the video itself is bounded generously.
 MAX_VIDEO_BYTES = 300 * 1024 * 1024
 
+# Pinned aligner source + archive checksum. Deploying an unpinned `main.zip`
+# meant an upstream change (or compromise) silently became the alignment
+# code in every user's backend.
+LA_COMMIT = "ca1a3923d6c8bf7d20eefa1080f3f104a6173d38"
+LA_ZIP_SHA256 = "d3d3f01aadeeb43b1cdf9acb6bc70efacc46fbf986772d5be4560a0e95546de7"
+
 app = FastAPI(title="KaraokeGen Editor")
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+
+
+@app.middleware("http")
+async def local_only(request: Request, call_next):
+    """The server is loopback-only, but any website can still send a
+    no-cors POST to 127.0.0.1:8765 and rewrite the Modal key/token or
+    trigger a deploy. Reject foreign Host/Origin and force JSON POSTs to
+    declare application/json (which requires a CORS preflight we refuse)."""
+    host = (request.headers.get("host") or "").lower()
+    hostname = host.split(":")[0]
+    if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
+        return JSONResponse({"error": "forbidden host"}, status_code=403)
+    origin = request.headers.get("origin")
+    if origin:
+        from urllib.parse import urlparse
+        o = urlparse(origin)
+        if o.hostname not in ("127.0.0.1", "localhost", "::1"):
+            return JSONResponse({"error": "forbidden origin"}, status_code=403)
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and \
+            request.url.path.startswith("/api/"):
+        ctype = request.headers.get("content-type", "").split(";")[0].strip()
+        uploads = request.url.path.startswith(
+            ("/api/draft", "/api/transcribe"))
+        # The UI sends these as body-less POSTs; cross-origin ones are
+        # already stopped by the Origin check above.
+        bodyless = request.url.path in (
+            "/api/modal/deploy", "/api/modal/disconnect"
+        ) or request.url.path.startswith("/api/cancel/")
+        if not ctype and bodyless:
+            return await call_next(request)
+        if not ctype or (ctype != "application/json" and
+                         not (uploads and ctype == "multipart/form-data")):
+            return JSONResponse(
+                {"error": "expected application/json"}, status_code=415)
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -378,7 +436,7 @@ def _check_job_id(job_id: str) -> None:
 
 
 # Local guard mirroring the Modal render cap (20 MB alignment JSON).
-MAX_RENDER_BODY_BYTES = 25 * 1024 * 1024
+MAX_RENDER_BODY_BYTES = 20 * 1024 * 1024
 
 
 @app.post("/api/draft")
@@ -393,7 +451,12 @@ async def draft(
     if not _configured():
         raise HTTPException(412, "Modal backend not configured — open Settings (gear icon) and save your Modal URL and key")
 
+    # The cache is only pruned at startup; a long desktop session could
+    # otherwise fill the disk with 300 MB originals.
+    await asyncio.to_thread(_prune_video_cache)
+
     is_video = video is not None
+    video_id = None
     if is_video:
         from local_app import video as video_utils
 
@@ -419,7 +482,11 @@ async def draft(
             await asyncio.to_thread(shutil.rmtree, tmp, ignore_errors=True)
 
         draft_job_id = _video_hash(audio_bytes)
-        cache = VIDEO_CACHE_DIR / "v" / draft_job_id
+        # Key the cached ORIGINAL by the video bytes, not the extracted
+        # audio: two different lyric videos with identical audio would
+        # otherwise overwrite each other's original.
+        video_id = hashlib.sha256(video_bytes).hexdigest()[:12]
+        cache = VIDEO_CACHE_DIR / "v" / video_id
         await asyncio.to_thread(cache.mkdir, parents=True, exist_ok=True)
         await asyncio.to_thread((cache / "original.mp4").write_bytes, video_bytes)
     else:
@@ -458,6 +525,8 @@ async def draft(
         raise _modal_exc_to_http(exc)
     result = r.json()
     result["mode"] = "video" if is_video else "audio"
+    if is_video:
+        result["video_id"] = video_id
     return result
 
 
@@ -516,13 +585,19 @@ async def transcribe(
 
 
 @app.get("/api/video-karaoke/{draft_job_id}")
-async def video_karaoke(draft_job_id: str):
+async def video_karaoke(draft_job_id: str,
+                        video_id: str | None = Query(None)):
     """Lyric-video mode: remux the instrumental (from Modal) onto the user's
-    ORIGINAL video, preserving their burned-in lyrics. Streams the MP4 back."""
+    ORIGINAL video, preserving their burned-in lyrics. Streams the MP4 back.
+    `video_id` identifies the original video; drafts made before this was
+    added fall back to the audio-based id."""
     if not all(c in "0123456789abcdef" for c in draft_job_id) or len(draft_job_id) != 12:
         raise HTTPException(400, "invalid draft_job_id")
+    cache_key = video_id or draft_job_id
+    if not all(c in "0123456789abcdef" for c in cache_key) or len(cache_key) != 12:
+        raise HTTPException(400, "invalid video_id")
 
-    original = VIDEO_CACHE_DIR / "v" / draft_job_id / "original.mp4"
+    original = VIDEO_CACHE_DIR / "v" / cache_key / "original.mp4"
     if not original.exists():
         raise HTTPException(404, "original video no longer cached — re-upload it")
 
@@ -874,6 +949,10 @@ def _check_modal_url(url: str) -> None:
         raise HTTPException(400, "modal_api_url must start with https://")
     if url.startswith("http://") and not _is_local_url(url):
         raise HTTPException(400, "modal_api_url must use https:// (http is only allowed for localhost)")
+    # Audio and render payloads are uploaded to whatever URL is configured.
+    # Restrict it to the Modal API (or loopback dev), not just any https host.
+    if not _host_allowed(url):
+        raise HTTPException(400, "modal_api_url must be a *.modal.run URL")
 
 
 @app.post("/api/config")
@@ -996,6 +1075,48 @@ def _lyrics_align_path() -> Path | None:
     return None
 
 
+def _deploy_api_key() -> str:
+    """The key the deployed API will require. Keep an existing key, else
+    reuse the Modal token secret, else generate one (with a warning)."""
+    _url, key = _resolve_modal_config()
+    if key:
+        return key
+    try:
+        tok = _modal_token_path().read_text(encoding="utf-8", errors="ignore")
+        m = re.search(r'token_secret\s*=\s*"([^"]+)"', tok)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    import secrets as _sec
+    key = _sec.token_hex(16)
+    try:
+        with _MODAL_DEPLOY_LOG.open("a", encoding="utf-8") as fh:
+            fh.write("\nGenerated a random API key %s... — keep this build's config.json "
+                     "so the app can authenticate.\n" % key[:8])
+    except Exception:
+        pass
+    return key
+
+
+def _write_modal_secret_env(workdir: Path, key: str) -> None:
+    """modal.Secret.from_dotenv() reads a .env FILE, not os.environ. Without
+    this the backend sees an empty MODAL_API_KEY and fails closed with 503
+    on every request. Put the key next to modal_app.py so both the CLI
+    (cwd=workdir) and the bundled SDK (caller file in workdir) find it."""
+    env_path = workdir / ".env"
+    try:
+        lines = []
+        if env_path.exists():
+            lines = [ln for ln in env_path.read_text(
+                encoding="utf-8", errors="ignore").splitlines()
+                if not ln.startswith("MODAL_API_KEY=")]
+        lines.append("MODAL_API_KEY=" + key)
+        env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except Exception as exc:
+        raise RuntimeError("Could not write Modal secret file: %s" % exc)
+
+
 async def _run_deploy_bg():
     _MODAL_DEPLOY_STATE.update(running=True, done=False, ok=False, error="")
     _MODAL_DEPLOY_LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -1009,8 +1130,12 @@ async def _run_deploy_bg():
             _MODAL_DEPLOY_LOG.write_text("Fetching LyricsAlignment-Multilingual...\n", encoding="utf-8")
             try:
                 async with httpx.AsyncClient(follow_redirects=True, timeout=60) as c:
-                    r = await c.get("https://github.com/jhuang448/LyricsAlignment-Multilingual/archive/refs/heads/main.zip")
+                    r = await c.get(
+                        "https://github.com/jhuang448/LyricsAlignment-Multilingual/archive/%s.zip" % LA_COMMIT)
                     r.raise_for_status()
+                    if hashlib.sha256(r.content).hexdigest() != LA_ZIP_SHA256:
+                        raise RuntimeError(
+                            "LyricsAlignment archive checksum mismatch — refusing to deploy")
                     fd, tmp_name = tempfile.mkstemp(suffix=".zip")
                     ztmp = Path(tmp_name)
                     try:
@@ -1042,6 +1167,11 @@ async def _run_deploy_bg():
                 raise RuntimeError(f"Could not fetch LyricsAlignment-Multilingual: {exc}")
 
         workdir = app_path.parent
+        # Decide the key BEFORE deploy and make it visible to the deployed
+        # function via Secret.from_dotenv(). The old code only set
+        # os.environ after deploy, which the backend never sees.
+        cur_key = _deploy_api_key()
+        _write_modal_secret_env(workdir, cur_key)
         modal_bin = shutil.which("modal")
         use_sdk = False
         if modal_bin:
@@ -1117,32 +1247,8 @@ async def _run_deploy_bg():
             url = f"https://{workspace}--karaokengen-api.modal.run"
             out = f"Deployed via SDK\nURL: {url}\n"
             _MODAL_DEPLOY_LOG.write_text(out, encoding="utf-8")
-        # The deployed API checks Authorization: Bearer <MODAL_API_KEY> where
-        # MODAL_API_KEY is the Modal Secret (modal.Secret.from_dotenv()). We must
-        # keep the local key in sync with that Secret. If the user already had a
-        # key (AppData), keep it; otherwise derive from the token_secret or
-        # generate one and attempt to push it as a Modal Secret so next deploys
-        # match. Random-without-push is the old bug (401 loop).
-        cur_url, cur_key = _resolve_modal_config()
-        if not cur_key:
-            # Prefer the token_secret itself (already known to Modal side) as the
-            # API key — least surprise, no extra secret needed if the server has
-            # no MODAL_API_KEY set (empty api_key bypasses auth). Fall back to
-            # random only if token unreadable.
-            try:
-                _tok = _modal_token_path().read_text(encoding="utf-8", errors="ignore")
-                _msec = re.search(r'token_secret\s*=\s*"([^"]+)"', _tok)
-                if _msec:
-                    cur_key = _msec.group(1)
-            except Exception:
-                pass
-            if not cur_key:
-                import secrets as _sec
-                cur_key = _sec.token_hex(16)
-                _MODAL_DEPLOY_LOG.write_text(
-                    (_MODAL_DEPLOY_LOG.read_text(encoding="utf-8", errors="ignore") if _MODAL_DEPLOY_LOG.exists() else "")
-                    + f"\nWARNING: generated random API key {cur_key[:8]}... — if the Modal app has MODAL_API_KEY set to a different value, set it to this key (`modal secret create MODAL_API_KEY {cur_key}`) or auth will 401.\n",
-                    encoding="utf-8")
+        # The .env written above supplies MODAL_API_KEY to the deployed
+        # function, so this exact key is the one the local app must send.
         _save_config_file(url, cur_key)
         global MODAL_URL, MODAL_KEY
         MODAL_URL, MODAL_KEY = url, cur_key
@@ -1177,6 +1283,47 @@ async def modal_status():
     }
 
 
+def _upsert_modal_token(text: str, tid: str, tsec: str) -> str:
+    """Replace only the [default] token keys; never destroy other profiles."""
+    lines = text.splitlines()
+    out: list[str] = []
+    in_default = False
+    wrote_id = wrote_secret = False
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith("[") and s.endswith("]"):
+            if in_default:
+                if not wrote_id:
+                    out.append('token_id = "%s"' % tid)
+                if not wrote_secret:
+                    out.append('token_secret = "%s"' % tsec)
+            in_default = s == "[default]"
+            out.append(ln)
+            continue
+        if in_default and re.match(r"token_id\s*=", s):
+            if not wrote_id:
+                out.append('token_id = "%s"' % tid)
+                wrote_id = True
+            continue
+        if in_default and re.match(r"token_secret\s*=", s):
+            if not wrote_secret:
+                out.append('token_secret = "%s"' % tsec)
+                wrote_secret = True
+            continue
+        out.append(ln)
+    if in_default:
+        if not wrote_id:
+            out.append('token_id = "%s"' % tid)
+        if not wrote_secret:
+            out.append('token_secret = "%s"' % tsec)
+    else:
+        if out and out[-1].strip():
+            out.append("")
+        out += ["[default]", 'token_id = "%s"' % tid,
+                'token_secret = "%s"' % tsec]
+    return "\n".join(out).rstrip() + "\n"
+
+
 @app.post("/api/modal/token")
 async def modal_token(request: Request):
     """Save a pasted ak-/as- token (browser copy-paste, no CLI)."""
@@ -1199,8 +1346,9 @@ async def modal_token(request: Request):
     try:
         p = _modal_token_path()
         p.parent.mkdir(parents=True, exist_ok=True)
-        # minimal .modal.toml — modal SDK reads this
-        p.write_text(f"[default]\ntoken_id = \"{tid}\"\ntoken_secret = \"{tsec}\"\n", encoding="utf-8")
+        # Keep the user's other Modal profiles/tokens intact.
+        old = p.read_text(encoding="utf-8", errors="ignore") if p.exists() else ""
+        p.write_text(_upsert_modal_token(old, tid, tsec), encoding="utf-8")
         try:
             if os.name != "nt":
                 os.chmod(p, 0o600)

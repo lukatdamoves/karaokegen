@@ -31,6 +31,7 @@ window.addEventListener('error', (e) => {
   } catch (_) { /* element may not exist on the page yet */ }
 });
 let alignment = null;
+let videoCacheId = null;   // hash of the uploaded video (original cache key)
 let draftJobId = null;
 let callId = null;
 let videoMode = false;  // lyric-video upload: separate -> remux -> download (no editor)
@@ -75,6 +76,10 @@ let stageTimes = {};       // stage -> ms timestamp of first sight (per job, for
 let lastStage = null;
 let _timelineMode = 'audio'; // mode of the currently running job's timeline (captured at start)
 let jobComplete = false;
+// Generation guard: an old poll from a cancelled/new job must never
+// complete a fresh one. Incremented by pollJob, startNew and Stop.
+let jobGeneration = 0;
+let activePollTimeout = null;
 let jobStartTs = null;      // ms timestamp when the current GPU job started
 let elapsedTimer = null;    // 1s interval that updates the elapsed display
 let lineStopTimer = null;  // shared stop-when-line-ends checker (never overlap)
@@ -243,12 +248,14 @@ async function loadJob(id) {
 
   if (payload.video_mode) {
     videoMode = true;
+    videoCacheId = payload.video_id || localStorage.getItem('kg_video_id') || null;
     draftJobId = payload.job_id || null;
     $('step-edit').hidden = true;
     $('step-render').hidden = true;
     $('step-video-done').hidden = false;
     const dl = $('video-download-link');
-    if (dl && draftJobId) dl.href = '/api/video-karaoke/' + draftJobId;
+    if (dl && draftJobId) dl.href = '/api/video-karaoke/' + draftJobId +
+      (videoCacheId ? '?video_id=' + encodeURIComponent(videoCacheId) : '');
     if (draftJobId) localStorage.setItem('kg_draft_job_id', draftJobId);
     setStatus('Vocals removed — your karaoke video is ready to download');
     return;
@@ -257,6 +264,9 @@ async function loadJob(id) {
   videoMode = false;
   alignment = payload.alignment || null;
   draftJobId = payload.job_id || draftJobId;
+  // Without this, rendering a restored job names the MP4 after whatever
+  // file was uploaded most recently.
+  draftFileName = payload.render_name || localStorage.getItem('kg_file_name') || draftFileName;
   if ($('lyrics')) $('lyrics').value = payload.lyrics || '';
   _history = alignment ? [_snapshot()] : [];
   _historyIdx = 0;
@@ -270,6 +280,7 @@ async function loadJob(id) {
       job_id: draftJobId,
       duration: payload.duration || 0,
       client_job_id: id,
+      file_name: draftFileName,
     }));
   }
   if (draftJobId) localStorage.setItem('kg_draft_job_id', draftJobId);
@@ -800,13 +811,19 @@ on('btn-draft', 'click', () => {
   const fd = new FormData();
   const file = $('audio-file').files[0];
   if (!file) { showError('Select an audio file first.'); return; }
+  const isVideo = file.type.startsWith('video/');
   const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
-  if (file.size > 300 * 1024 * 1024) {
-    showError('File is ' + sizeMB + ' MB — too large. Please use a file under 300 MB.');
+  // Validate BEFORE createJobEntry: otherwise an oversized file leaves a
+  // phantom "running" row in the sidebar forever.
+  const maxBytes = isVideo ? 300 * 1024 * 1024 : 100 * 1024 * 1024;
+  if (file.size > maxBytes) {
+    showError('File is ' + sizeMB + ' MB — too large. Please use a file under ' +
+      (isVideo ? 300 : 100) + ' MB.');
     return;
   }
-   const isVideo = file.type.startsWith('video/');
+
   videoMode = isVideo;
+  if (!isVideo) { videoCacheId = null; localStorage.removeItem('kg_video_id'); }
   const jobTitle = (file.name || (isVideo ? 'video' : 'audio')).replace(/\.[^.]+$/, '').slice(0, 40) || (isVideo ? 'Video draft' : 'Audio draft');
   // Render output name = the uploaded filename (sanitized, no extension).
   draftFileName = (file.name || '').replace(/\.[^.]+$/, '').replace(/[^\w\- ]+/g, '').trim().slice(0, 60) || jobTitle;
@@ -819,10 +836,6 @@ on('btn-draft', 'click', () => {
     fd.append('genre', $('genre').value);
     submitDraft(fd, 'Extracting audio from video...', 'Uploading video');
   } else {
-    if (file.size > 100 * 1024 * 1024) {
-      showError('Audio file is ' + sizeMB + ' MB — too large. Please use a file under 100 MB.');
-      return;
-    }
     const songStart = songStartForSubmit();
     if (songStart === null) return;
     const pastedLyrics = $('lyrics').value;
@@ -979,6 +992,10 @@ function submitDraft(fd, submitLabel, uploadLabel, opts) {
     }
     callId = data.job_id;
     draftJobId = data.draft_job_id;
+    if (data.video_id) {
+      videoCacheId = data.video_id;
+      localStorage.setItem('kg_video_id', videoCacheId);
+    }
     localStorage.setItem('kg_call_id', callId);
     localStorage.setItem('kg_draft_job_id', draftJobId);
     localStorage.setItem('kg_video_mode', videoMode ? '1' : '0');
@@ -995,6 +1012,7 @@ function submitDraft(fd, submitLabel, uploadLabel, opts) {
     console.error('[draft] XHR network error');
     showError('Draft failed: network error — is the local server still running?');
     setStatus('error', 'err');
+    if (currentJobId) updateJobEntry(currentJobId, { status: 'stopped' });
     finishDraftSubmitUI();
     setDraftFormVisible(true);
     syncDraftButtons();
@@ -1004,6 +1022,7 @@ function submitDraft(fd, submitLabel, uploadLabel, opts) {
     console.error('[draft] XHR timeout after 5 minutes');
     showError('Draft submission timed out after 5 minutes. Check your network or try a smaller file.');
     setStatus('error', 'err');
+    if (currentJobId) updateJobEntry(currentJobId, { status: 'stopped' });
     finishDraftSubmitUI();
     setDraftFormVisible(true);
     syncDraftButtons();
@@ -1186,6 +1205,9 @@ async function pollProgress(djId, scope) {
 
 // ---------- job polling (with progress) ----------
 async function pollJob(cId, djId, onDone, scope) {
+  const generation = ++jobGeneration;
+  let failures = 0;
+  if (activePollTimeout) { clearTimeout(activePollTimeout); activePollTimeout = null; }
   jobComplete = false;
   setStatus(scope === 'render' ? 'Rendering on Modal...' : 'Running on GPU...', 'busy');
   setProgress(0, 'Waiting for a Modal container...', scope);
@@ -1193,6 +1215,7 @@ async function pollJob(cId, djId, onDone, scope) {
   if (progressTimer) clearInterval(progressTimer);
   progressTimer = setInterval(() => { if (djId) pollProgress(djId, scope); }, 2000);
   const poll = async () => {
+    if (generation !== jobGeneration) return;
     try {
       const r = await fetch('/api/jobs/' + cId);
       if (!r.ok) {
@@ -1200,6 +1223,8 @@ async function pollJob(cId, djId, onDone, scope) {
         throw new Error(text || r.status);
       }
       const data = await r.json();
+      if (generation !== jobGeneration) return;
+      failures = 0;
       if (data.status === 'done') {
         if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
         stopElapsed();
@@ -1224,9 +1249,18 @@ async function pollJob(cId, djId, onDone, scope) {
         }
         return;
       }
-      setTimeout(poll, 3000);
+      activePollTimeout = setTimeout(poll, 3000);
     } catch (e) {
-      showError('Poll failed: ' + e.message);
+      if (generation !== jobGeneration) return;
+      // A single network blip must not abandon a job that is still
+      // running on Modal (and must not delete its resume key).
+      failures++;
+      if (failures < 5) {
+        showError('Poll hiccup (' + failures + '/5) — retrying...');
+        activePollTimeout = setTimeout(poll, 3000 * failures);
+        return;
+      }
+      showError('Poll failed after 5 tries: ' + e.message);
       setStatus('error', 'err');
       if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
       stopElapsed();
@@ -1238,7 +1272,7 @@ async function pollJob(cId, djId, onDone, scope) {
       } else {
         setDraftFormVisible(true);
         syncDraftButtons();
-        localStorage.removeItem('kg_call_id');
+        // Keep kg_call_id: the GPU job is still live and resume must work.
       }
     }
   };
@@ -1326,6 +1360,7 @@ function onDraftDone(result) {
     job_id: result.job_id,
     duration: result.duration,
     client_job_id: jid,
+    file_name: draftFileName,
   }));
   const _srcFile = $('audio-file') && $('audio-file').files[0];
   saveJobPayload(jid, {
@@ -1339,6 +1374,8 @@ function onDraftDone(result) {
     // can refuse to load a DIFFERENT song's file as this job's waveform.
     file_name: _srcFile ? _srcFile.name : null,
     file_size: _srcFile ? _srcFile.size : null,
+    render_name: draftFileName,
+    video_id: videoCacheId,
   });
   updateJobEntry(jid, { status: 'done' });
   localStorage.removeItem('kg_call_id');
@@ -1368,7 +1405,8 @@ function onVideoDone(result) {
   setStatus('Vocals removed — your karaoke video is ready to download');
   draftJobId = result.job_id || draftJobId;
   if (currentJobId) {
-    saveJobPayload(currentJobId, { video_mode: true, job_id: draftJobId, client_job_id: currentJobId });
+    saveJobPayload(currentJobId, { video_mode: true, job_id: draftJobId,
+      video_id: videoCacheId, client_job_id: currentJobId });
     updateJobEntry(currentJobId, { status: 'done', mode: 'video' });
   }
   localStorage.removeItem('kg_call_id');
@@ -1387,7 +1425,8 @@ function onVideoDone(result) {
   setStepOneActionVisible(true);
   $('step-video-done').hidden = false;
   const dl = $('video-download-link');
-  if (dl) dl.href = '/api/video-karaoke/' + draftJobId;
+  if (dl) dl.href = '/api/video-karaoke/' + draftJobId +
+    (videoCacheId ? '?video_id=' + encodeURIComponent(videoCacheId) : '');
   syncDraftButtons();
 }
 
@@ -1435,9 +1474,13 @@ async function checkResumable() {
     $('step-render').hidden = true;
     $('step-video-done').hidden = true;
     $('btn-draft').disabled = true;
-    // re-fetch the result from Modal once the job finishes
-    pollJob(savedCallId, savedDraftJobId, async (result) => {
-      // Transcribe-phase job (no alignment) resumed across a refresh.
+    // The poll and the direct result fetch can both finish the same job.
+    // Guard them with one shared "completed" flag (otherwise the editor
+    // loads twice, duplicating sidebar rows and waveform blobs).
+    let resumedDone = false;
+    const finishResume = (result) => {
+      if (resumedDone) return;
+      resumedDone = true;
       if (result && result.transcript && !result.alignment) {
         onTranscribeDone(result);
         return;
@@ -1450,23 +1493,13 @@ async function checkResumable() {
       }
       if (videoMode) onVideoDone(result);
       else onDraftDone(result);
-    });
+    };
+    // re-fetch the result from Modal once the job finishes
+    pollJob(savedCallId, savedDraftJobId, finishResume);
     // also try to restore from Modal directly if already done
     try {
       const r = await fetch('/api/draft-result/' + savedDraftJobId);
-      if (r.ok) {
-        const result = await r.json();
-        if (result && result.transcript && !result.alignment) {
-          onTranscribeDone(result);
-          return;
-        }
-        if (!videoMode && localStorage.getItem(EDIT_KEY)) {
-          restoreFromStorage();
-          return;
-        }
-        if (videoMode) onVideoDone(result);
-        else onDraftDone(result);
-      }
+      if (r.ok) finishResume(await r.json());
     } catch (e) { /* not ready yet, polling will handle it */ }
     return;
   }
@@ -1516,7 +1549,7 @@ function restoreFromStorage() {
   renderJobList();
   alignment = data.alignment;
   draftJobId = data.job_id;
-  draftFileName = localStorage.getItem('kg_file_name');
+  draftFileName = data.file_name || localStorage.getItem('kg_file_name');
   _waveformJobId = draftJobId;
   if ($('voc-toggle')) $('voc-toggle').checked = true;
   if ($('sv-toggle')) $('sv-toggle').checked = true;
@@ -1533,6 +1566,9 @@ function restoreFromStorage() {
 }
 
 function startNew() {
+  jobGeneration++;
+  if (activePollTimeout) { clearTimeout(activePollTimeout); activePollTimeout = null; }
+  if (draftXhr) { try { draftXhr.abort(); } catch (_) {} draftXhr = null; }
   stopRulerLoop();
   if (wavesurfer) { wavesurfer.pause(); wavesurfer.destroy(); wavesurfer = null; }
   if (_waveformBlobUrl) { try { URL.revokeObjectURL(_waveformBlobUrl); } catch(_){} _waveformBlobUrl = null; }
@@ -1560,6 +1596,8 @@ function startNew() {
   localStorage.removeItem('kg_draft_job_id');
   localStorage.removeItem('kg_draft_result');
   localStorage.removeItem('kg_video_mode');
+  localStorage.removeItem('kg_video_id');
+  videoCacheId = null;
   localStorage.removeItem('kg_file_name');
   localStorage.removeItem(SONG_START_KEY);
   setDraftFormVisible(true);
@@ -3091,6 +3129,8 @@ document.addEventListener('DOMContentLoaded', restoreSongStart);
 on('help-overlay', 'click', (e) => { if (e.target === $('help-overlay')) $('help-overlay').hidden = true; });
 
 on('btn-stop-modal', 'click', async () => {
+  jobGeneration++;
+  if (activePollTimeout) { clearTimeout(activePollTimeout); activePollTimeout = null; }
   if (draftXhr) {
     draftXhr.abort();
     draftXhr = null;

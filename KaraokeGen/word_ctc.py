@@ -1,7 +1,9 @@
 """Word-level CTC refinement: WhisperX-style trellis forced alignment inside
 production line windows + per-word median with stable-ts + onset snap.
 
-The CTCs run on vocals_asr (gated lead stem) instead of the raw mix.
+Default CTC source is the raw mix (word_ctc_source="mix"): the models were
+validated on ungated audio. The "vocals" source is only used by the plain
+path, which has no mix available.
 
 Invariants baked in (do not break):
   - whole-line fallback to stable-ts words on collapse: windowed CTC must
@@ -66,7 +68,13 @@ def _char_vocab(tokenizer) -> dict[str, int]:
     for tok, tid in vocab.items():
         t = tok.strip()
         if len(t) == 1:
-            out[t] = tid
+            # _word_chars() lowercases the lyric text. Models such as
+            # wav2vec2-base-960h have an UPPERCASE CTC vocab; keeping raw
+            # keys makes every character a wildcard and silently disables
+            # this member's content scoring.
+            k = t.lower()
+            if k not in out:
+                out[k] = tid
     return out
 
 
@@ -123,7 +131,7 @@ def _load_mms() -> dict:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model.to(device)
     d = bundle.get_dict()
-    charmap = {t: i for t, i in d.items() if len(t) == 1}
+    charmap = {t.lower(): i for t, i in d.items() if len(t) == 1}
     # blank token name varies by torchaudio version ("<pad>" or "-", per the
     # campaign's W3 note: "-" is the CTC blank and must never be a word char)
     blank_id = None
@@ -169,17 +177,20 @@ def _load_mms1b_family(model_id: str, key: str) -> dict:
     blank_id = processor.tokenizer.pad_token_id
     if blank_id is None:
         raise RuntimeError("no pad/blank token in mms-1b tgl vocab")
-    charmap = {t: i for t, i in vocab.items() if len(t) == 1}
+    charmap = {t.lower(): i for t, i in vocab.items() if len(t) == 1}
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model.to(device)
-    model.half()
+    # fp16 conv/matmul is unsupported on CPU — only convert on CUDA.
+    dtype = torch.float16 if device == "cuda" else torch.float32
+    if device == "cuda":
+        model.half()
     entry = dict(model=model, processor=processor, charmap=charmap,
                  blank_id=int(blank_id), pipe_id=None, device=device,
-                 star_id=None, mms1b=True, do_normalize=True)
+                 dtype=dtype, star_id=None, mms1b=True, do_normalize=True)
     _MODELS[key] = entry
     log.info("word_ctc loaded %s/%s (vocab %d, head %d, %d chars, "
-             "blank=%d, %s, fp16)", model_id, MMS1B_LANG, len(vocab),
-             head_dim, len(charmap), blank_id, device)
+             "blank=%d, %s, %s)", model_id, MMS1B_LANG, len(vocab),
+             head_dim, len(charmap), blank_id, device, dtype)
     return entry
 
 
@@ -207,9 +218,11 @@ def _mms1b_emission_lp(entry: dict, audio: np.ndarray) -> np.ndarray:
     import torch
     x = (audio - audio.mean()) / (np.sqrt(audio.var() + 1e-7) + 1e-10)
     t = torch.tensor(x, dtype=torch.float32).unsqueeze(0).to(entry["device"])
+    dtype = entry.get("dtype", torch.float16 if entry["device"] == "cuda"
+                      else torch.float32)
     with torch.no_grad():
         try:
-            logits = entry["model"](t.half()).logits
+            logits = entry["model"](t.to(dtype)).logits
             if torch.isnan(logits).any():
                 raise FloatingPointError
         except FloatingPointError:
@@ -539,7 +552,11 @@ def _slide_guard_shifts(seg_words, segments, mms_spans, s,
 
     Deviations are measured relative to the song-wide median deviation, so a
     global MMS-vs-line calibration (present on every song) never triggers the
-    guard; only block-shaped slides do. Returns None when nothing moved.
+    guard; only block-shaped slides do. When a slide is confirmed the residual
+    global bias is deliberately kept: a shifted line lands on its anchor plus
+    that median bias, not on the raw anchor. This avoids throwing away the
+    song-wide MMS calibration while removing the block-shaped error. Returns
+    None when nothing moved.
     """
     if mms_spans is None:
         return None
@@ -674,9 +691,9 @@ def _slide_guard_shifts(seg_words, segments, mms_spans, s,
             delta = _direction_delta(run)
             if (delta is None or delta > margin) and _selfcons_ok(run):
                 if per_line:
-                    # Land EVERY line exactly on its anchor: per-line shifts
-                    # preserve MMS's within-line rhythm (its best property)
-                    # while pinning each line start to the verified anchor.
+                    # Per-line shifts preserve MMS's within-line rhythm (its
+                    # best property) while removing the block slide. The
+                    # song-wide median bias stays by design — see docstring.
                     for li in run:
                         shifts[li] = -sm[li]
                 else:
@@ -860,7 +877,7 @@ def _wholesong_mms_spans(entry, audio: np.ndarray, all_words: list[str],
 
 def refine_word_timings(result: AlignmentResult, audio_path,
                         s: Settings = settings, onset_audio_path=None,
-                        attack_audio_path=None
+                        attack_audio_path=None, diagnostics: bool = False
                         ) -> tuple[AlignmentResult, dict[str, AlignmentResult]]:
     """Refine per-word timings: whole-song MMS word engine + English router.
 
@@ -878,6 +895,12 @@ def refine_word_timings(result: AlignmentResult, audio_path,
 
     Failure semantics: never raises past a line — a bad line keeps its
     existing (stable-ts) words. A total failure returns the input unchanged.
+
+    `diagnostics=False` (the default, used in production) skips the
+    per-line windowed CTC passes, the nine alternative AlignmentResult
+    variants and the extra torchcrepe pass. The primary result and the
+    slide guard (which needs `entries` and `audio`) are unaffected; the
+    returned dict is empty. Set True only for offline experiments.
     """
     # Primary routing decision (per song), BEFORE any audio/model work:
     # English lyrics keep the stable-ts words (whisper beats CTC chars on
@@ -1144,13 +1167,15 @@ def refine_word_timings(result: AlignmentResult, audio_path,
     gi = 0  # global word index cursor
     prev_end_global = -1e9  # for the gap-conditional snap
 
-    for seg in result.segments:
-        words = seg_words[len(line_variants)]
+    for li, seg in enumerate(result.segments):
+        # Use the real segment index: line_variants is only appended when
+        # diagnostics are on, so it cannot double as the loop counter.
+        words = seg_words[li]
         texts = [t for t in (word_text(w) for w in words) if t]
         nw = len(words)
 
         runs = None
-        if words and len(texts) == len(words) and (seg.end - seg.start) > 0.2:
+        if diagnostics and words and len(texts) == len(words) and (seg.end - seg.start) > 0.2:
             w0 = max(0.0, float(seg.start) - pre_s)
             w1 = min(len(audio) / 16000.0, float(seg.end) + post_s)
             window = audio[int(w0 * 16000):int(w1 * 16000)]
@@ -1173,8 +1198,8 @@ def refine_word_timings(result: AlignmentResult, audio_path,
         mss = None
         if mms_spans is not None and gi + nw <= len(mms_spans):
             mss = mms_spans[gi:gi + nw]
-            if slide_shifts is not None and slide_shifts[len(line_variants)]:
-                sh = slide_shifts[len(line_variants)]
+            if slide_shifts is not None and slide_shifts[li]:
+                sh = slide_shifts[li]
                 mss = [(st + sh, en + sh) for (st, en) in mss]
         gi += nw
 
@@ -1188,7 +1213,7 @@ def refine_word_timings(result: AlignmentResult, audio_path,
             "winA": list(stable), "winB": list(stable),
         }
 
-        if runs is not None:
+        if diagnostics and runs is not None:
             n_refined += 1
             c1, c2 = runs[0], runs[1]
             variants["ctc_only"] = [
@@ -1199,13 +1224,13 @@ def refine_word_timings(result: AlignmentResult, audio_path,
             for k in range(nw):
                 variants["med3"][k] = (_median3(stable[k][0], c1[k][0], c2[k][0]),
                                        _median3(stable[k][1], c1[k][1], c2[k][1]))
-        else:
+        elif diagnostics:
             n_fallback += 1
 
         # MMS-anchored windows for the windowed CTC pair: windows derived
         # from the whole-song MMS spans, then per-word median {MMS, w2v2,
         # Khalsuu} — three evidence sources sharing GOOD anchors.
-        if mss is not None and words and len(texts) == len(words):
+        if diagnostics and mss is not None and words and len(texts) == len(words):
             try:
                 mw0 = max(0.0, mss[0][0] - pre_s)
                 mw1 = min(len(audio) / 16000.0, mss[-1][1] + post_s)
@@ -1273,9 +1298,24 @@ def refine_word_timings(result: AlignmentResult, audio_path,
             for k, w in enumerate(words):
                 w.start = float(starts[k])
                 w.end = float(ends[k])
+            # MMS moves the words, so the segment boundaries computed from
+            # the pre-CTC stable-ts words are stale. The renderer anchors
+            # the line at seg.start and clamps the first word to it.
+            if words:
+                seg.start = float(words[0].start)
+                seg.end = float(words[-1].end)
 
-        line_variants.append((seg, variants, [(float(w.start), float(w.end))
-                                              for w in words]))
+        if diagnostics: line_variants.append((seg, variants, [
+            (float(w.start), float(w.end)) for w in words]))
+
+    if not diagnostics:
+        # All production callers discard the variant dict. Returning here
+        # avoids 2 GPU CTC passes per line, 9 variant results, the LA dump
+        # and a full-song torchcrepe pass on every song.
+        log.info("word_ctc: primary=%s, mms=%s (diagnostics off).",
+                 "mms" if use_mms_primary else "stable-ts",
+                 "on" if mms_spans is not None else "off")
+        return result, {}
 
     # build the diagnostic variant results
     others: dict[str, AlignmentResult] = {}

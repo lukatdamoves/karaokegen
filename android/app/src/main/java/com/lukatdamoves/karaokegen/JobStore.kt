@@ -21,16 +21,22 @@ object JobStore {
         val title: String,
         val draftJobId: String,
         val callId: String,
-        val status: String, // "running" | "done" | "error"
-        val timestamp: Long
+        val status: String, // "running" | "transcript" | "done" | "error"
+        val timestamp: Long,
+        // Set for transcribe-only jobs: reopening goes back to the lyrics
+        // step instead of jumping into the (not yet existing) timing editor.
+        val transcript: String = "",
+        val url: String = ""
     )
 
     /** Record a newly submitted draft (status "running"). */
-    fun record(context: Context, title: String, draftJobId: String, callId: String) {
+    fun record(context: Context, title: String, draftJobId: String, callId: String,
+               url: String = "") {
         val jobs = getAll(context).toMutableList()
         jobs.add(
             0,
-            JobEntry(title, draftJobId, callId, "running", System.currentTimeMillis())
+            JobEntry(title, draftJobId, callId, "running",
+                System.currentTimeMillis(), url = url)
         )
         save(context, jobs.take(MAX_JOBS))
     }
@@ -42,6 +48,16 @@ object JobStore {
         val idx = jobs.indexOfFirst { it.draftJobId == draftJobId }
         if (idx >= 0) {
             jobs[idx] = jobs[idx].copy(status = status)
+            save(context, jobs)
+        }
+    }
+
+    /** Mark a job as waiting for lyric fixes and remember the transcript. */
+    fun saveTranscript(context: Context, draftJobId: String, transcript: String) {
+        val jobs = getAll(context).toMutableList()
+        val idx = jobs.indexOfFirst { it.draftJobId == draftJobId }
+        if (idx >= 0) {
+            jobs[idx] = jobs[idx].copy(status = "transcript", transcript = transcript)
             save(context, jobs)
         }
     }
@@ -78,7 +94,9 @@ object JobStore {
                             draftJobId = o.optString("draftJobId"),
                             callId = o.optString("callId"),
                             status = o.optString("status").ifEmpty { "running" },
-                            timestamp = o.optLong("timestamp")
+                            timestamp = o.optLong("timestamp"),
+                            transcript = o.optString("transcript"),
+                            url = o.optString("url")
                         )
                     )
                 }
@@ -103,6 +121,8 @@ object JobStore {
                     put("callId", job.callId)
                     put("status", job.status)
                     put("timestamp", job.timestamp)
+                    put("transcript", job.transcript)
+                    put("url", job.url)
                 }
             )
         }

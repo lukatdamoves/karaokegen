@@ -276,6 +276,9 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        // Cold start (and any relaunch) is always a fresh job. The Jobs
+        // list still keeps history — nothing is deleted here.
+        resetForNewJob(cancelBackend = false, showToast = false)
     }
 
     override fun onResume() {
@@ -307,8 +310,12 @@ class MainActivity : AppCompatActivity() {
      * form fields are cleared, so the next Start is a fresh download and
      * draft (no reuse of the previous song's audio).
      */
-    private fun startNewJob() {
-        if (flowJob?.isActive == true) onCancel()
+    private fun startNewJob() = resetForNewJob(cancelBackend = true, showToast = true)
+
+    private fun resetForNewJob(cancelBackend: Boolean, showToast: Boolean) {
+        // On launch we only reset the UI; a job still running on Modal is
+        // left alone (the toolbar + button explicitly cancels it).
+        if (cancelBackend && flowJob?.isActive == true) onCancel()
         flowJob = null
         editorRenderJob?.cancel()
         editorRenderJob = null
@@ -367,7 +374,9 @@ class MainActivity : AppCompatActivity() {
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(binding.root.windowToken, 0)
         binding.homeView.post { binding.homeView.scrollTo(0, 0) }
-        Toast.makeText(this, "New job — paste a link to start", Toast.LENGTH_SHORT).show()
+        if (showToast) {
+            Toast.makeText(this, "New job — paste a link to start", Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onDestroy() {
@@ -1586,6 +1595,7 @@ class MainActivity : AppCompatActivity() {
         for (job in jobs) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
                 setPadding(pad, pad, pad, pad)
                 isClickable = true
                 isFocusable = true
@@ -1599,6 +1609,12 @@ class MainActivity : AppCompatActivity() {
                 )
                 setBackgroundResource(outValue.resourceId)
                 setOnClickListener {
+                    if (job.status == "transcript") {
+                        // No alignment exists yet — reopen the lyric-fixing
+                        // step instead of jumping into an empty editor.
+                        openTranscriptJob(job)
+                        return@setOnClickListener
+                    }
                     // Open a PREVIOUS job: force a reload even for
                     // the same draft, so a re-tap retries after a
                     // failed load.
@@ -1611,7 +1627,7 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
-                )
+                ).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
             }
             val titleView = TextView(this).apply {
                 text = job.title
@@ -1635,6 +1651,9 @@ class MainActivity : AppCompatActivity() {
                 minHeight = xMin
                 minWidth = xMin
                 gravity = android.view.Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(xMin, xMin).apply {
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
                 setPadding(pad, pad, pad, pad)
                 setTextColor(getColor(R.color.kg_error))
                 setOnClickListener {
@@ -1666,8 +1685,42 @@ class MainActivity : AppCompatActivity() {
         rebuildJobsList()
     }
 
+    /** Reopen a transcribe-only job at the lyric-fixing step. The audio
+     *  cache is in-memory only, so Run alignment downloads it again. */
+    private fun openTranscriptJob(job: JobStore.JobEntry) {
+        flowJob?.cancel()
+        flowJob = null
+        releasePlayer()
+        releaseEditorPlayer()
+        editorRenderJob?.cancel()
+        editorRenderJob = null
+        loadedEditorDraft = null
+        editorAlignment = null
+        cachedAudioUrl = null
+        cachedResolved = null
+        cachedSendFile = null
+        currentJobId = null
+        userCancelled = false
+        binding.urlInput.setText(job.url)
+        binding.lyricsInput.setText(job.transcript)
+        setHomeIntroVisible(false)
+        setTranscriptUi(true, job.title)
+        binding.startButton.text = getString(R.string.run_alignment)
+        playerRevealAllowed = false
+        binding.audioPlayer.visibility = View.GONE
+        binding.audioResult.visibility = View.GONE
+        binding.audioStatus.text = ""
+        binding.draftStatus.text = ""
+        clearError()
+        setRunning(false)
+        showHome()
+        binding.homeView.post { binding.homeView.scrollTo(0, 0) }
+        Toast.makeText(this, "Fix the lyrics, then tap Run alignment", Toast.LENGTH_SHORT).show()
+    }
+
     private fun jobStatusLabel(status: String): String = when (status) {
         "done" -> "Done"
+        "transcript" -> "Fix lyrics"
         "error" -> "Failed"
         else -> "Running…"
     }
@@ -2127,7 +2180,7 @@ class MainActivity : AppCompatActivity() {
                 currentJobId = submitted.jobId
                 JobStore.record(
                     this@MainActivity, resolved.title,
-                    submitted.draftJobId, submitted.jobId
+                    submitted.draftJobId, submitted.jobId, url
                 )
                 AppLog.d("Main", "Draft submitted: job=${submitted.jobId} draft=${submitted.draftJobId}")
                 binding.audioStatus.text = ""
@@ -2285,6 +2338,9 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             binding.lyricsInput.setText(transcript)
+            // Remember this job is still at the lyric-fixing step so a
+            // Jobs tap reopens the form, not the (nonexistent) editor.
+            JobStore.saveTranscript(this, draftJobId, transcript)
             // Link/intro are done with; a title + the lyrics box are enough.
             setHomeIntroVisible(false)
             setTranscriptUi(true, songTitle)

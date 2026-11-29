@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
@@ -73,6 +74,8 @@ class MainActivity : AppCompatActivity() {
     private var renderLastPct = 0
     private var draftWaitStart = 0L
     private var pendingUpdate: UpdateManager.UpdateInfo? = null
+    // Guard so one 401 shows one dialog even when several calls fail at once.
+    private var authDialogShown = false
     // Last downloaded audio, so "Run alignment" (the follow-up /draft
     // after a transcript) reuses the file already on disk instead of
     // downloading the same song again. Same URL + file still present.
@@ -356,6 +359,7 @@ class MainActivity : AppCompatActivity() {
         binding.audioProgress.visibility = View.GONE
         binding.draftProgress.visibility = View.GONE
         saveHomeForm()
+        setHomeIntroVisible(true)
         showHome()
         binding.urlInput.clearFocus()
         binding.lyricsInput.clearFocus()
@@ -640,12 +644,14 @@ class MainActivity : AppCompatActivity() {
                     return file
                 }
             } catch (e: ModalError) {
+                if (handleBackendError(e)) break
                 // 404 = the stem is gone; retrying cannot help.
                 if (e.message?.contains("404") == true) break
                 AppLog.e("Editor", "Vocals download attempt $attempt failed: ${e.message}")
             } catch (e: IOException) {
                 AppLog.e("Editor", "Vocals download attempt $attempt failed: ${e.message}")
             } catch (e: Exception) {
+                if (handleBackendError(e)) break
                 AppLog.e("Editor", "Vocals download attempt $attempt failed: ${e.message}")
                 break
             }
@@ -1458,6 +1464,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (e: ModalError) {
+                if (handleBackendError(e)) return@launch
                 AppLog.e("Editor", "Render failed: ${e.message}")
                 binding.editorRenderStatus.text =
                     getString(R.string.editor_render_failed, e.message ?: "Backend error.")
@@ -1466,6 +1473,7 @@ class MainActivity : AppCompatActivity() {
                 binding.editorRenderStatus.text =
                     getString(R.string.editor_render_failed, e.message ?: "No connection.")
             } catch (e: Exception) {
+                handleBackendError(e)
                 AppLog.e("Editor", "Render failed: ${e.message}")
                 binding.editorRenderStatus.text =
                     getString(R.string.editor_render_failed, e.message ?: "Something went wrong.")
@@ -1500,6 +1508,7 @@ class MainActivity : AppCompatActivity() {
                     binding.editorDownloadButton.isEnabled = true
                 }
             } catch (e: Exception) {
+                handleBackendError(e)
                 AppLog.e("Editor", "MP4 download failed: ${e.message}")
                 withContext(Dispatchers.Main) {
                     binding.editorRenderStatus.text =
@@ -1552,6 +1561,7 @@ class MainActivity : AppCompatActivity() {
                 android.net.Uri.fromFile(file)
             }
         } catch (e: Exception) {
+            handleBackendError(e)
             AppLog.e("Editor", "Save to Downloads failed: ${e.message}")
             null
         }
@@ -1887,6 +1897,47 @@ class MainActivity : AppCompatActivity() {
         binding.errorText.visibility = View.GONE
     }
 
+    /** Once a transcript is ready the link/intro are not needed — the
+     *  remaining step is fixing lyrics and running alignment. */
+    private fun setHomeIntroVisible(visible: Boolean) {
+        val v = if (visible) View.VISIBLE else View.GONE
+        binding.mainTitle.visibility = v
+        binding.mainSubtitle.visibility = v
+        binding.urlInputLayout.visibility = v
+    }
+
+    /**
+     * One clear popup when the backend rejects the saved API key. Safe to
+     * call from any thread (job polls, render, stem downloads all fail
+     * independently and would otherwise show three different errors).
+     */
+    private fun handleBackendError(e: Exception): Boolean {
+        if (e !is ModalUnauthorizedError) return false
+        if (authDialogShown) return true
+        authDialogShown = true
+        runOnUiThread {
+            AlertDialog.Builder(this)
+                .setTitle("Backend key rejected")
+                .setMessage(
+                    "The backend rejected your saved API key (401). " +
+                        "Redeploy your backend with your Modal token, or create a new token in Modal."
+                )
+                .setPositiveButton("Redeploy / new token") { _, _ ->
+                    startActivity(Intent(this, SettingsActivity::class.java))
+                }
+                .setNeutralButton("Modal tokens") { _, _ ->
+                    startActivity(
+                        Intent(Intent.ACTION_VIEW,
+                            Uri.parse("https://modal.com/settings/tokens"))
+                    )
+                }
+                .setNegativeButton("Later", null)
+                .setOnDismissListener { authDialogShown = false }
+                .show()
+        }
+        return true
+    }
+
     private fun setRunning(running: Boolean) {
         binding.startButton.isEnabled = !running
         binding.cancelButton.visibility = if (running) View.VISIBLE else View.GONE
@@ -2151,6 +2202,7 @@ class MainActivity : AppCompatActivity() {
                 binding.audioStatus.text = ""
                 binding.draftStatus.text = ""
             } catch (e: ModalError) {
+                if (handleBackendError(e)) return@launch
                 AppLog.e("Main", "Draft failed: ${e.message}")
                 showError(e.message ?: "Backend error.")
                 binding.draftStatus.text = ""
@@ -2159,6 +2211,7 @@ class MainActivity : AppCompatActivity() {
                 showError("Couldn't reach the backend — check the URL and your connection.")
                 binding.audioStatus.text = ""
             } catch (e: Exception) {
+                if (handleBackendError(e)) return@launch
                 if (userCancelled) {
                     userCancelled = false
                     AppLog.d("Main", "Cancelled — no error shown")
@@ -2213,6 +2266,8 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             binding.lyricsInput.setText(transcript)
+            // Link and intro are done with — just the lyrics need fixing.
+            setHomeIntroVisible(false)
             binding.draftStatus.text = ""
             binding.draftResult.text = getString(R.string.transcript_ready_hint)
             binding.draftResult.visibility = View.VISIBLE

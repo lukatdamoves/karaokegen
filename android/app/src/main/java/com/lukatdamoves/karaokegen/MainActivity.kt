@@ -273,6 +273,12 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Refresh on every return (e.g. from Backend settings) — otherwise
+        // an update found there never shows up here until a cold restart.
         checkForUpdateSilently()
     }
 

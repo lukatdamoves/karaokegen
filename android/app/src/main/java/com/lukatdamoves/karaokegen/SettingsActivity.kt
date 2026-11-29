@@ -30,6 +30,8 @@ class SettingsActivity : AppCompatActivity() {
     // the tap and the job id being saved (a second tap in that
     // window would otherwise start a second deploy).
     private var setupInProgress = false
+    private var pendingUpdate: UpdateManager.UpdateInfo? = null
+    private var updateJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -55,14 +57,23 @@ class SettingsActivity : AppCompatActivity() {
             setupJob = lifecycleScope.launch { runSetupWatch(pendingJob) }
         }
 
+        binding.settingsUpdateButton.setOnClickListener { onSettingsUpdateTapped() }
+
         binding.checkUpdatesButton.setOnClickListener {
             binding.updateCheckResult.text = getString(R.string.checking_updates)
+            binding.settingsUpdateButton.visibility = View.GONE
             lifecycleScope.launch {
                 val update = UpdateManager.checkForUpdate(this@SettingsActivity)
+                pendingUpdate = update
                 binding.updateCheckResult.text = when {
                     update != null ->
-                        "Update available: v${update.versionName} — go back to the main screen and tap Update."
+                        "Update available: v${update.versionName} — tap Update below."
                     else -> getString(R.string.up_to_date)
+                }
+                if (update != null) {
+                    binding.settingsUpdateButton.text =
+                        getString(R.string.update_now) + " — v" + update.versionName
+                    binding.settingsUpdateButton.visibility = View.VISIBLE
                 }
             }
         }
@@ -275,8 +286,47 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    /** Download + install from Settings itself — no need to go Home first. */
+    private fun onSettingsUpdateTapped() {
+        val update = pendingUpdate ?: return
+        if (!UpdateManager.canInstall(this)) {
+            Toast.makeText(this, R.string.update_allow_install, Toast.LENGTH_LONG).show()
+            UpdateManager.openInstallPermissionSettings(this)
+            return
+        }
+        binding.settingsUpdateButton.isEnabled = false
+        binding.settingsUpdateProgress.visibility = View.VISIBLE
+        binding.settingsUpdateProgress.isIndeterminate = false
+        binding.settingsUpdateProgress.progress = 0
+        binding.updateCheckResult.text = getString(R.string.update_downloading)
+        updateJob = lifecycleScope.launch {
+            try {
+                val apk = UpdateManager.downloadUpdate(
+                    this@SettingsActivity, update
+                ) { done, total ->
+                    runOnUiThread {
+                        if (total > 0) {
+                            binding.settingsUpdateProgress.progress =
+                                (done * 100 / total).toInt()
+                        }
+                    }
+                }
+                UpdateManager.installUpdate(this@SettingsActivity, apk)
+            } catch (e: IOException) {
+                binding.updateCheckResult.text =
+                    "Update download failed — check your connection and try again."
+            } catch (e: Exception) {
+                binding.updateCheckResult.text = "Update failed: ${e.message}"
+            } finally {
+                binding.settingsUpdateButton.isEnabled = true
+                binding.settingsUpdateProgress.visibility = View.GONE
+            }
+        }
+    }
+
     override fun onDestroy() {
         setupJob?.cancel()
+        updateJob?.cancel()
         super.onDestroy()
     }
 

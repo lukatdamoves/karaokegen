@@ -17,6 +17,7 @@
     <string name="lang_english">English</string>
     <string name="lang_auto">Auto-detect</string>
     <string name="start">Start</string>
+    <string name="new_job">New job</string>
     <string name="run_alignment">Run alignment</string>
     <string name="open_editor">Open editor</string>
     <string name="transcript_ready_hint">Transcript ready — fix the text in the lyrics box above, then tap “Run alignment”. The timing run reuses the separated audio, so it skips straight to alignment.</string>

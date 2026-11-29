@@ -13,8 +13,11 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.TypedValue
 import android.view.GestureDetector
+import android.view.Menu
+import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -25,6 +28,8 @@ import androidx.appcompat.app.ActionBarDrawerToggle
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.GravityCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.lukatdamoves.karaokegen.databinding.ActivityMainBinding
 import kotlinx.coroutines.Dispatchers
@@ -140,6 +145,11 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // On Android 15 the system status bar is transparent (edge-to-edge
+        // is enforced for targetSdk 35). DrawerLayout draws its own status
+        // bar background from colorPrimary — that is the bright blue band
+        // at the top. Make it the same dark navy as the rest of the app.
+        binding.drawerLayout.setStatusBarBackgroundColor(getColor(R.color.kg_bg))
         restoreHomeForm()
 
         // Sidebar (hamburger in the toolbar).
@@ -173,6 +183,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
         binding.navView.setCheckedItem(R.id.nav_home)
+
+        // The drawer is drawn behind the status bar. Push the header's
+        // content down by exactly the status-bar height so its title
+        // never overlaps the notification icons (the old 20dp padding
+        // was not enough on tall status bars).
+        ViewCompat.setOnApplyWindowInsetsListener(binding.navView) { view, insets ->
+            val statusTop = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+            view.findViewById<View>(R.id.navHeaderTopSpacer)?.let { spacer ->
+                if (spacer.layoutParams.height != statusTop) {
+                    spacer.layoutParams.height = statusTop
+                    spacer.requestLayout()
+                }
+            }
+            insets
+        }
 
         // Lyrics box touch scroll: the lyrics EditText sits inside the
         // home ScrollView, which steals the drag gesture, so the box
@@ -249,6 +274,89 @@ class MainActivity : AppCompatActivity() {
         })
 
         checkForUpdateSilently()
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menuInflater.inflate(R.menu.menu_toolbar, menu)
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        return when (item.itemId) {
+            R.id.action_new_job -> {
+                startNewJob()
+                true
+            }
+            else -> super.onOptionsItemSelected(item)
+        }
+    }
+
+    /**
+     * Toolbar + button: abandon whatever is on screen and go back to a
+     * clean Home form ready for the next song. Jobs already in the Jobs
+     * list are kept — only the in-memory run, the editor state and the
+     * form fields are cleared, so the next Start is a fresh download and
+     * draft (no reuse of the previous song's audio).
+     */
+    private fun startNewJob() {
+        if (flowJob?.isActive == true) onCancel()
+        flowJob = null
+        editorRenderJob?.cancel()
+        editorRenderJob = null
+        releasePlayer()
+        releaseEditorPlayer()
+
+        binding.editorRenderButton.isEnabled = true
+        binding.editorDownloadButton.visibility = View.GONE
+        binding.editorDownloadButton.isEnabled = true
+        binding.editorRenderStatus.visibility = View.GONE
+        binding.editorStatus.visibility = View.GONE
+        binding.editorLoading.visibility = View.GONE
+        binding.editorWaveform.onEmptyTap = null
+        binding.editorWaveform.setData(null, 0.0, emptyList())
+        binding.editorWordList.removeAllViews()
+
+        editorAlignment = null
+        editorUndoStack.clear()
+        editorSelected = null
+        editorPeaks = null
+        editorRenderFileId = null
+        editorRenderFilename = null
+        loadedEditorDraft = null
+        editorDraftJobId = ""
+        editorSongTitle = ""
+        editorLoadSeq++
+        cachedAudioUrl = null
+        cachedResolved = null
+        cachedSendFile = null
+        currentJobId = null
+        userCancelled = false
+
+        playerRevealAllowed = false
+        binding.audioPlayer.visibility = View.GONE
+        binding.urlInput.setText("")
+        binding.lyricsInput.setText("")
+        binding.genreHiphop.isChecked = true
+        binding.langTagalog.isChecked = true
+        binding.audioStatus.text = ""
+        binding.audioResult.text = ""
+        binding.audioResult.visibility = View.GONE
+        binding.draftStatus.text = ""
+        binding.draftResult.text = ""
+        binding.draftResult.visibility = View.GONE
+        binding.startButton.text = getString(R.string.start)
+        clearError()
+        setRunning(false)
+        binding.audioProgress.visibility = View.GONE
+        binding.draftProgress.visibility = View.GONE
+        saveHomeForm()
+        showHome()
+        binding.urlInput.clearFocus()
+        binding.lyricsInput.clearFocus()
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(binding.root.windowToken, 0)
+        binding.homeView.post { binding.homeView.scrollTo(0, 0) }
+        Toast.makeText(this, "New job — paste a link to start", Toast.LENGTH_SHORT).show()
     }
 
     override fun onDestroy() {

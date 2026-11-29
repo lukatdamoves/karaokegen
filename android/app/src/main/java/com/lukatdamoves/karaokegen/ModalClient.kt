@@ -33,9 +33,9 @@ data class ProgressInfo(val stage: String, val pct: Int, val detail: String)
 class ModalClient(baseUrl: String, private val apiKey: String) {
     private val base = baseUrl.trim().trimEnd('/')
 
-    // One shared client for the whole app (thread-safe). The in-app
-    // localhost server makes many requests (stems, polling, render),
-    // and a fresh OkHttpClient per request would leak threads/pools.
+    // One shared client for the whole app (thread-safe). The native
+    // editor makes many requests (stems, polling, render), and a fresh
+    // OkHttpClient per request would leak threads/pools.
     private val client: OkHttpClient
         get() = sharedClient
 
@@ -181,9 +181,9 @@ class ModalClient(baseUrl: String, private val apiKey: String) {
     }
 
     // ------------------------------------------------------------------
-    // Raw / streaming access for the in-app localhost server (the editor
-    // proxy). These return the backend's JSON untouched, or a live stream
-    // for stems / the finished MP4 — nothing is re-shaped here.
+    // Raw / streaming access for the native editor. These return the
+    // backend's JSON untouched, or a live stream for stems / the finished
+    // MP4 — nothing is re-shaped here.
     // ------------------------------------------------------------------
 
     /** Full GET /jobs/{call_id} response, untouched ({status, result, error}). */

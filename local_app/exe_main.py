@@ -10,6 +10,7 @@ whole product ships as a single KaraokeGen.exe.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import socket
 import sys
@@ -213,7 +214,12 @@ class _JsApi:
                     p = _u.path + (("?" + _u.query) if _u.query else "")
                 except Exception:
                     return {"ok": False, "error": "bad URL"}
-            if not p.startswith("/api/"):
+            # Only the two MP4 download endpoints. A compromised renderer
+            # must not be able to save /api/config or a deploy log to disk.
+            if not re.fullmatch(
+                r"/api/(?:file|video-karaoke)/[0-9a-f]{12}"
+                r"(?:\?video_id=[0-9a-f]{12})?", p
+            ):
                 return {"ok": False, "error": "URL not allowed"}
             safe_name = "".join(
                 c for c in (filename or "karaoke.mp4") if c.isalnum() or c in "._-") or "karaoke.mp4"
@@ -234,13 +240,15 @@ class _JsApi:
             import urllib.request
 
             try:
-                with urllib.request.urlopen(full, timeout=600) as resp, \
-                        open(path, "wb") as out:
-                    while True:
-                        chunk = resp.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        out.write(chunk)
+                with urllib.request.urlopen(full, timeout=600) as resp:
+                    if resp.headers.get_content_type() != "video/mp4":
+                        return {"ok": False, "error": "Not a video response"}
+                    with open(path, "wb") as out:
+                        while True:
+                            chunk = resp.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            out.write(chunk)
             except Exception as exc:
                 return {"ok": False, "error": str(exc)[:500]}
             _boot_log("saveFile done: " + str(path))

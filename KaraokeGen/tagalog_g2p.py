@@ -1,9 +1,9 @@
 """Hand-written Tagalog/Taglish G2P -> IPA subset of LA-Multilingual's 70-phone inventory.
 
 Tagalog orthography is nearly phonemic, so rule-based G2P beats espeak surrogate
-languages (id/ms). English loanwords (Taglish) handled via digraph rules that are
-unambiguous because those sequences never occur in native Tagalog words
-(ee, oo, ou, th, sh, ch, ck, ph only appear in English loans).
+languages (id/ms). English loanwords (Taglish) are handled via digraph rules for
+sequences that are unambiguous in this orthography (ee, oo, ou, th, sh, ch,
+ck, ph). Note that gi/ge DO occur in native words (giliw, gising) and stay /ɡ/.
 """
 import re
 

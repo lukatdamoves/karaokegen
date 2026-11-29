@@ -1706,7 +1706,9 @@ class MainActivity : AppCompatActivity() {
         setHomeIntroVisible(false)
         setTranscriptUi(true, job.title)
         binding.startButton.text = getString(R.string.run_alignment)
-        playerRevealAllowed = false
+        // The audio cache is in-memory only, so fetch the song again for
+        // preview while the user fixes the transcript.
+        playerRevealAllowed = true
         binding.audioPlayer.visibility = View.GONE
         binding.audioResult.visibility = View.GONE
         binding.audioStatus.text = ""
@@ -1716,6 +1718,46 @@ class MainActivity : AppCompatActivity() {
         showHome()
         binding.homeView.post { binding.homeView.scrollTo(0, 0) }
         Toast.makeText(this, "Fix the lyrics, then tap Run alignment", Toast.LENGTH_SHORT).show()
+
+        val url = job.url.trim()
+        if (url.isEmpty()) return
+        lifecycleScope.launch {
+            val ready = withContext(Dispatchers.IO) {
+                try {
+                    val r = YoutubeAudio.resolve(url)
+                    val safeName = r.title
+                        .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+                        .take(80).ifEmpty { "song" }
+                    val audioFile = File(
+                        getExternalFilesDir(Environment.DIRECTORY_MUSIC),
+                        "KaraokeGen/$safeName.${r.suffix}"
+                    )
+                    YoutubeAudio.download(r.audioUrl, audioFile) { _, _ -> }
+                    var sendFile = audioFile
+                    if (audioFile.extension.lowercase() != "mp3") {
+                        val mp3 = File(audioFile.parentFile,
+                            "${audioFile.nameWithoutExtension}.mp3")
+                        if (AudioConvert.toMp3(audioFile, mp3)) {
+                            runCatching { audioFile.delete() }
+                            sendFile = mp3
+                        }
+                    }
+                    cachedAudioUrl = url
+                    cachedResolved = r
+                    cachedSendFile = sendFile
+                    true
+                } catch (e: Exception) {
+                    AppLog.e("Main", "Couldn't reload preview audio: ${e.message}")
+                    false
+                }
+            }
+            if (ready && playerRevealAllowed &&
+                binding.homeView.visibility == View.VISIBLE
+            ) {
+                cachedSendFile?.let { setupAudioPlayer(it) }
+                binding.audioPlayer.visibility = View.VISIBLE
+            }
+        }
     }
 
     private fun jobStatusLabel(status: String): String = when (status) {

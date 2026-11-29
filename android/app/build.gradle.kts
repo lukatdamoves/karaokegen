@@ -11,12 +11,12 @@ android {
         applicationId = "com.lukatdamoves.karaokegen"
         minSdk = 26
         targetSdk = 35
-        versionCode = 41
-        // v0.3.14: fresh job on launch, transcript jobs reopen at lyrics,
-        // centered Jobs X.
+        versionCode = 42
+        // v0.3.15: audio player restored under the song title in the
+        // transcript step, with the audio reloaded on job reopen.
         // Bump versionCode on EVERY release — the in-app updater
         // compares it against the APK asset on GitHub Releases.
-        versionName = "0.3.14-trial"
+        versionName = "0.3.15-trial"
     }
 
     // Release signing comes from CI-injected properties (see android/README.md).

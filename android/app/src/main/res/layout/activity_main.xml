@@ -151,26 +151,8 @@
                         android:textAppearance="?attr/textAppearanceTitleMedium"
                         android:visibility="gone" />
 
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:hint="@string/lyrics_label"
-                        app:placeholderText="@string/lyrics_hint"
-                        app:boxBackgroundColor="@color/kg_input_bg"
-                        app:boxStrokeColor="@color/text_input_stroke">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/lyricsInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="280dp"
-                            android:gravity="top"
-                            android:inputType="textMultiLine"
-                            android:scrollbars="vertical" />
-                    </com.google.android.material.textfield.TextInputLayout>
-
                     <!-- Audio player: hear the song while fixing the
-                         lyrics. Shown once the audio file is ready. -->
+                         lyrics. Sits directly below the song title. -->
                     <LinearLayout
                         android:id="@+id/audioPlayer"
                         android:layout_width="match_parent"
@@ -202,6 +184,24 @@
                             android:text="0:00 / 0:00"
                             android:textAppearance="?attr/textAppearanceBodyMedium" />
                     </LinearLayout>
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:hint="@string/lyrics_label"
+                        app:placeholderText="@string/lyrics_hint"
+                        app:boxBackgroundColor="@color/kg_input_bg"
+                        app:boxStrokeColor="@color/text_input_stroke">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/lyricsInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="280dp"
+                            android:gravity="top"
+                            android:inputType="textMultiLine"
+                            android:scrollbars="vertical" />
+                    </com.google.android.material.textfield.TextInputLayout>
 
                     <!-- No checkbox: leaving lyrics empty means "transcribe" automatically. -->
 

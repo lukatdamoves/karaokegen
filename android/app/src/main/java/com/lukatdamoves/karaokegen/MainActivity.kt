@@ -360,6 +360,7 @@ class MainActivity : AppCompatActivity() {
         binding.draftProgress.visibility = View.GONE
         saveHomeForm()
         setHomeIntroVisible(true)
+        setTranscriptUi(false)
         showHome()
         binding.urlInput.clearFocus()
         binding.lyricsInput.clearFocus()
@@ -1906,6 +1907,21 @@ class MainActivity : AppCompatActivity() {
         binding.urlInputLayout.visibility = v
     }
 
+    /** Transcript step: show only the song title above the lyrics box.
+     *  Genre/language no longer matter (the stems are already made) and
+     *  the long helper paragraph just adds noise. */
+    private fun setTranscriptUi(active: Boolean, songTitle: String = "") {
+        val controls = if (active) View.GONE else View.VISIBLE
+        binding.genreLabel.visibility = controls
+        binding.genreGroup.visibility = controls
+        binding.languageLabel.visibility = controls
+        binding.languageGroup.visibility = controls
+        binding.transcriptTitle.visibility =
+            if (active) View.VISIBLE else View.GONE
+        binding.transcriptTitle.text = songTitle
+        if (active) binding.draftResult.visibility = View.GONE
+    }
+
     /**
      * One clear popup when the backend rejects the saved API key. Safe to
      * call from any thread (job polls, render, stem downloads all fail
@@ -2266,11 +2282,10 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             binding.lyricsInput.setText(transcript)
-            // Link and intro are done with — just the lyrics need fixing.
+            // Link/intro are done with; a title + the lyrics box are enough.
             setHomeIntroVisible(false)
+            setTranscriptUi(true, songTitle)
             binding.draftStatus.text = ""
-            binding.draftResult.text = getString(R.string.transcript_ready_hint)
-            binding.draftResult.visibility = View.VISIBLE
             binding.startButton.text = getString(R.string.run_alignment)
             // The transcript is in the box — now the player may show,
             // so the song can be heard while the lyrics are fixed.

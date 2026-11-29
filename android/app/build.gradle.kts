@@ -11,12 +11,12 @@ android {
         applicationId = "com.lukatdamoves.karaokegen"
         minSdk = 26
         targetSdk = 35
-        versionCode = 38
-        // v0.3.11: 401 popup (redeploy / new token) + hide intro/link after
-        // the transcript is ready.
+        versionCode = 39
+        // v0.3.12: transcript step shows only song title above lyrics;
+        // hide helper text, genre and language.
         // Bump versionCode on EVERY release — the in-app updater
         // compares it against the APK asset on GitHub Releases.
-        versionName = "0.3.11-trial"
+        versionName = "0.3.12-trial"
     }
 
     // Release signing comes from CI-injected properties (see android/README.md).

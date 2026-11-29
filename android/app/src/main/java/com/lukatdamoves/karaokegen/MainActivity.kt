@@ -1919,7 +1919,10 @@ class MainActivity : AppCompatActivity() {
         binding.transcriptTitle.visibility =
             if (active) View.VISIBLE else View.GONE
         binding.transcriptTitle.text = songTitle
-        if (active) binding.draftResult.visibility = View.GONE
+        if (active) {
+            binding.draftResult.visibility = View.GONE
+            binding.audioResult.visibility = View.GONE
+        }
     }
 
     /**

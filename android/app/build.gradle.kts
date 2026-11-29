@@ -11,12 +11,11 @@ android {
         applicationId = "com.lukatdamoves.karaokegen"
         minSdk = 26
         targetSdk = 35
-        versionCode = 39
-        // v0.3.12: transcript step shows only song title above lyrics;
-        // hide helper text, genre and language.
+        versionCode = 40
+        // v0.3.13: transcript step also hides the audio-info block.
         // Bump versionCode on EVERY release — the in-app updater
         // compares it against the APK asset on GitHub Releases.
-        versionName = "0.3.12-trial"
+        versionName = "0.3.13-trial"
     }
 
     // Release signing comes from CI-injected properties (see android/README.md).

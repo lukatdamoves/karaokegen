@@ -1,9 +1,9 @@
 # KaraokeGen — Android (trial)
 
-Kotlin Android app for KaraokeGen. Trial v0.1: paste a YouTube link, the app
-downloads the audio (NewPipe Extractor), then sends it to the Modal backend
-as a draft — with lyrics, or transcribe-only when no lyrics are given.
-The editor (WebView) and render come later; they are not in this trial.
+Kotlin Android app for KaraokeGen: paste a YouTube link, the app downloads
+the audio (NewPipe Extractor), sends it to the Modal backend as a draft
+(with lyrics, or transcribe-only), then opens a full native word-timing
+editor and renders the MP4. No WebView — the editor is native Kotlin.
 
 The Android app lives in this same repo (`android/`) and is released from
 it, next to the Windows `.exe`. Nothing in the desktop version was changed

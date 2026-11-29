@@ -31,6 +31,7 @@ window.addEventListener('error', (e) => {
   } catch (_) { /* element may not exist on the page yet */ }
 });
 let alignment = null;
+let videoCacheId = null;   // hash of the uploaded video (original cache key)
 let draftJobId = null;
 let callId = null;
 let videoMode = false;  // lyric-video upload: separate -> remux -> download (no editor)
@@ -247,12 +248,14 @@ async function loadJob(id) {
 
   if (payload.video_mode) {
     videoMode = true;
+    videoCacheId = payload.video_id || localStorage.getItem('kg_video_id') || null;
     draftJobId = payload.job_id || null;
     $('step-edit').hidden = true;
     $('step-render').hidden = true;
     $('step-video-done').hidden = false;
     const dl = $('video-download-link');
-    if (dl && draftJobId) dl.href = '/api/video-karaoke/' + draftJobId;
+    if (dl && draftJobId) dl.href = '/api/video-karaoke/' + draftJobId +
+      (videoCacheId ? '?video_id=' + encodeURIComponent(videoCacheId) : '');
     if (draftJobId) localStorage.setItem('kg_draft_job_id', draftJobId);
     setStatus('Vocals removed — your karaoke video is ready to download');
     return;
@@ -820,6 +823,7 @@ on('btn-draft', 'click', () => {
   }
 
   videoMode = isVideo;
+  if (!isVideo) { videoCacheId = null; localStorage.removeItem('kg_video_id'); }
   const jobTitle = (file.name || (isVideo ? 'video' : 'audio')).replace(/\.[^.]+$/, '').slice(0, 40) || (isVideo ? 'Video draft' : 'Audio draft');
   // Render output name = the uploaded filename (sanitized, no extension).
   draftFileName = (file.name || '').replace(/\.[^.]+$/, '').replace(/[^\w\- ]+/g, '').trim().slice(0, 60) || jobTitle;
@@ -988,6 +992,10 @@ function submitDraft(fd, submitLabel, uploadLabel, opts) {
     }
     callId = data.job_id;
     draftJobId = data.draft_job_id;
+    if (data.video_id) {
+      videoCacheId = data.video_id;
+      localStorage.setItem('kg_video_id', videoCacheId);
+    }
     localStorage.setItem('kg_call_id', callId);
     localStorage.setItem('kg_draft_job_id', draftJobId);
     localStorage.setItem('kg_video_mode', videoMode ? '1' : '0');
@@ -1367,6 +1375,7 @@ function onDraftDone(result) {
     file_name: _srcFile ? _srcFile.name : null,
     file_size: _srcFile ? _srcFile.size : null,
     render_name: draftFileName,
+    video_id: videoCacheId,
   });
   updateJobEntry(jid, { status: 'done' });
   localStorage.removeItem('kg_call_id');
@@ -1396,7 +1405,8 @@ function onVideoDone(result) {
   setStatus('Vocals removed — your karaoke video is ready to download');
   draftJobId = result.job_id || draftJobId;
   if (currentJobId) {
-    saveJobPayload(currentJobId, { video_mode: true, job_id: draftJobId, client_job_id: currentJobId });
+    saveJobPayload(currentJobId, { video_mode: true, job_id: draftJobId,
+      video_id: videoCacheId, client_job_id: currentJobId });
     updateJobEntry(currentJobId, { status: 'done', mode: 'video' });
   }
   localStorage.removeItem('kg_call_id');
@@ -1415,7 +1425,8 @@ function onVideoDone(result) {
   setStepOneActionVisible(true);
   $('step-video-done').hidden = false;
   const dl = $('video-download-link');
-  if (dl) dl.href = '/api/video-karaoke/' + draftJobId;
+  if (dl) dl.href = '/api/video-karaoke/' + draftJobId +
+    (videoCacheId ? '?video_id=' + encodeURIComponent(videoCacheId) : '');
   syncDraftButtons();
 }
 
@@ -1585,6 +1596,8 @@ function startNew() {
   localStorage.removeItem('kg_draft_job_id');
   localStorage.removeItem('kg_draft_result');
   localStorage.removeItem('kg_video_mode');
+  localStorage.removeItem('kg_video_id');
+  videoCacheId = null;
   localStorage.removeItem('kg_file_name');
   localStorage.removeItem(SONG_START_KEY);
   setDraftFormVisible(true);

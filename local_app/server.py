@@ -1,8 +1,8 @@
 """Local FastAPI app: serves the editor UI + proxies to the Modal API.
 
 Lightweight: no torch, no GPU. Just fastapi + httpx. The browser holds the
-alignment in memory and edits LINE timings via wavesurfer.js regions
-(line-level only — no per-word editing).
+alignment in memory and edits per-word timings via one wavesurfer.js Region
+per word (word-level; the old line-level editor was replaced).
 
 Run:  uvicorn local_app.server:app --port 8765
 Binds to 127.0.0.1 only (personal use - not exposed to LAN).
@@ -26,7 +26,7 @@ from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import (
     FileResponse, HTMLResponse, JSONResponse, StreamingResponse,
 )
@@ -183,6 +183,12 @@ MAX_AUDIO_BYTES = 100 * 1024 * 1024
 # lyric-video uploads can be large MP4s; only the extracted audio travels to
 # Modal, so the video itself is bounded generously.
 MAX_VIDEO_BYTES = 300 * 1024 * 1024
+
+# Pinned aligner source + archive checksum. Deploying an unpinned `main.zip`
+# meant an upstream change (or compromise) silently became the alignment
+# code in every user's backend.
+LA_COMMIT = "ca1a3923d6c8bf7d20eefa1080f3f104a6173d38"
+LA_ZIP_SHA256 = "d3d3f01aadeeb43b1cdf9acb6bc70efacc46fbf986772d5be4560a0e95546de7"
 
 app = FastAPI(title="KaraokeGen Editor")
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
@@ -450,6 +456,7 @@ async def draft(
     await asyncio.to_thread(_prune_video_cache)
 
     is_video = video is not None
+    video_id = None
     if is_video:
         from local_app import video as video_utils
 
@@ -475,7 +482,11 @@ async def draft(
             await asyncio.to_thread(shutil.rmtree, tmp, ignore_errors=True)
 
         draft_job_id = _video_hash(audio_bytes)
-        cache = VIDEO_CACHE_DIR / "v" / draft_job_id
+        # Key the cached ORIGINAL by the video bytes, not the extracted
+        # audio: two different lyric videos with identical audio would
+        # otherwise overwrite each other's original.
+        video_id = hashlib.sha256(video_bytes).hexdigest()[:12]
+        cache = VIDEO_CACHE_DIR / "v" / video_id
         await asyncio.to_thread(cache.mkdir, parents=True, exist_ok=True)
         await asyncio.to_thread((cache / "original.mp4").write_bytes, video_bytes)
     else:
@@ -514,6 +525,8 @@ async def draft(
         raise _modal_exc_to_http(exc)
     result = r.json()
     result["mode"] = "video" if is_video else "audio"
+    if is_video:
+        result["video_id"] = video_id
     return result
 
 
@@ -572,13 +585,19 @@ async def transcribe(
 
 
 @app.get("/api/video-karaoke/{draft_job_id}")
-async def video_karaoke(draft_job_id: str):
+async def video_karaoke(draft_job_id: str,
+                        video_id: str | None = Query(None)):
     """Lyric-video mode: remux the instrumental (from Modal) onto the user's
-    ORIGINAL video, preserving their burned-in lyrics. Streams the MP4 back."""
+    ORIGINAL video, preserving their burned-in lyrics. Streams the MP4 back.
+    `video_id` identifies the original video; drafts made before this was
+    added fall back to the audio-based id."""
     if not all(c in "0123456789abcdef" for c in draft_job_id) or len(draft_job_id) != 12:
         raise HTTPException(400, "invalid draft_job_id")
+    cache_key = video_id or draft_job_id
+    if not all(c in "0123456789abcdef" for c in cache_key) or len(cache_key) != 12:
+        raise HTTPException(400, "invalid video_id")
 
-    original = VIDEO_CACHE_DIR / "v" / draft_job_id / "original.mp4"
+    original = VIDEO_CACHE_DIR / "v" / cache_key / "original.mp4"
     if not original.exists():
         raise HTTPException(404, "original video no longer cached — re-upload it")
 
@@ -1111,8 +1130,12 @@ async def _run_deploy_bg():
             _MODAL_DEPLOY_LOG.write_text("Fetching LyricsAlignment-Multilingual...\n", encoding="utf-8")
             try:
                 async with httpx.AsyncClient(follow_redirects=True, timeout=60) as c:
-                    r = await c.get("https://github.com/jhuang448/LyricsAlignment-Multilingual/archive/refs/heads/main.zip")
+                    r = await c.get(
+                        "https://github.com/jhuang448/LyricsAlignment-Multilingual/archive/%s.zip" % LA_COMMIT)
                     r.raise_for_status()
+                    if hashlib.sha256(r.content).hexdigest() != LA_ZIP_SHA256:
+                        raise RuntimeError(
+                            "LyricsAlignment archive checksum mismatch — refusing to deploy")
                     fd, tmp_name = tempfile.mkstemp(suffix=".zip")
                     ztmp = Path(tmp_name)
                     try:

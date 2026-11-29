@@ -88,6 +88,19 @@ def test_clamped_word_never_gets_zero_duration():
     assert late.end - late.start >= 0.03
 
 
+def test_diagnostics_are_off_by_default_and_in_production():
+    import inspect
+    from KaraokeGen import align, ensemble, word_ctc
+
+    param = inspect.signature(
+        word_ctc.refine_word_timings).parameters["diagnostics"]
+    assert param.default is False
+    align_src = inspect.getsource(align)
+    ens_src = inspect.getsource(ensemble)
+    assert "diagnostics=False" in align_src
+    assert "diagnostics=False" in ens_src
+
+
 def test_modal_token_save_preserves_other_profiles():
     from local_app.server import _upsert_modal_token
 

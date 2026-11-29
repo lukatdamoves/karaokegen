@@ -60,7 +60,13 @@ def stem_paths(work: Path, s: Settings = settings):
 
 def _quiet_third_party():
     import warnings
-    warnings.filterwarnings("ignore")
+    # Scope the noise suppression to the known chatty libraries. A global
+    # "ignore" hid real warnings from the rest of the process.
+    warnings.filterwarnings(
+        "ignore", category=FutureWarning,
+        module=r"audio_separator|torchaudio|transformers|librosa")
+    warnings.filterwarnings(
+        "ignore", category=UserWarning, module=r"audio_separator|torchaudio")
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     os.environ.setdefault("TQDM_DISABLE", "1")
     import logging as _logging
@@ -1234,7 +1240,8 @@ def align_lyrics(model, vocals, text, s: Settings = settings) -> AlignmentResult
     if getattr(s, "word_ensemble", False) and text.strip():
         try:
             from KaraokeGen import word_ctc
-            result, _ = word_ctc.refine_word_timings(result, vocals, s)
+            result, _ = word_ctc.refine_word_timings(
+                result, vocals, s, diagnostics=False)
         except Exception as exc:
             log.warning("Word CTC ensemble failed (%s); keeping stable-ts words.", exc)
 

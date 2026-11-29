@@ -66,7 +66,13 @@ def _char_vocab(tokenizer) -> dict[str, int]:
     for tok, tid in vocab.items():
         t = tok.strip()
         if len(t) == 1:
-            out[t] = tid
+            # _word_chars() lowercases the lyric text. Models such as
+            # wav2vec2-base-960h have an UPPERCASE CTC vocab; keeping raw
+            # keys makes every character a wildcard and silently disables
+            # this member's content scoring.
+            k = t.lower()
+            if k not in out:
+                out[k] = tid
     return out
 
 
@@ -123,7 +129,7 @@ def _load_mms() -> dict:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model.to(device)
     d = bundle.get_dict()
-    charmap = {t: i for t, i in d.items() if len(t) == 1}
+    charmap = {t.lower(): i for t, i in d.items() if len(t) == 1}
     # blank token name varies by torchaudio version ("<pad>" or "-", per the
     # campaign's W3 note: "-" is the CTC blank and must never be a word char)
     blank_id = None
@@ -169,17 +175,20 @@ def _load_mms1b_family(model_id: str, key: str) -> dict:
     blank_id = processor.tokenizer.pad_token_id
     if blank_id is None:
         raise RuntimeError("no pad/blank token in mms-1b tgl vocab")
-    charmap = {t: i for t, i in vocab.items() if len(t) == 1}
+    charmap = {t.lower(): i for t, i in vocab.items() if len(t) == 1}
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model.to(device)
-    model.half()
+    # fp16 conv/matmul is unsupported on CPU — only convert on CUDA.
+    dtype = torch.float16 if device == "cuda" else torch.float32
+    if device == "cuda":
+        model.half()
     entry = dict(model=model, processor=processor, charmap=charmap,
                  blank_id=int(blank_id), pipe_id=None, device=device,
-                 star_id=None, mms1b=True, do_normalize=True)
+                 dtype=dtype, star_id=None, mms1b=True, do_normalize=True)
     _MODELS[key] = entry
     log.info("word_ctc loaded %s/%s (vocab %d, head %d, %d chars, "
-             "blank=%d, %s, fp16)", model_id, MMS1B_LANG, len(vocab),
-             head_dim, len(charmap), blank_id, device)
+             "blank=%d, %s, %s)", model_id, MMS1B_LANG, len(vocab),
+             head_dim, len(charmap), blank_id, device, dtype)
     return entry
 
 
@@ -207,9 +216,11 @@ def _mms1b_emission_lp(entry: dict, audio: np.ndarray) -> np.ndarray:
     import torch
     x = (audio - audio.mean()) / (np.sqrt(audio.var() + 1e-7) + 1e-10)
     t = torch.tensor(x, dtype=torch.float32).unsqueeze(0).to(entry["device"])
+    dtype = entry.get("dtype", torch.float16 if entry["device"] == "cuda"
+                      else torch.float32)
     with torch.no_grad():
         try:
-            logits = entry["model"](t.half()).logits
+            logits = entry["model"](t.to(dtype)).logits
             if torch.isnan(logits).any():
                 raise FloatingPointError
         except FloatingPointError:
@@ -1273,6 +1284,12 @@ def refine_word_timings(result: AlignmentResult, audio_path,
             for k, w in enumerate(words):
                 w.start = float(starts[k])
                 w.end = float(ends[k])
+            # MMS moves the words, so the segment boundaries computed from
+            # the pre-CTC stable-ts words are stale. The renderer anchors
+            # the line at seg.start and clamps the first word to it.
+            if words:
+                seg.start = float(words[0].start)
+                seg.end = float(words[-1].end)
 
         line_variants.append((seg, variants, [(float(w.start), float(w.end))
                                               for w in words]))

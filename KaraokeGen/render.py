@@ -524,6 +524,10 @@ def _parse_bg_color(bg: str) -> str:
     import re
     bg = (bg or "#101010").strip()
     if re.fullmatch(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})", bg):
+        # ffmpeg's color source only accepts 0xRRGGBB[AA]. A 3-digit hex
+        # colour is valid CSS but "0xf00" makes ffmpeg fail the whole render.
+        if len(bg) == 4:
+            bg = "#" + "".join(c * 2 for c in bg[1:])
         return "0x" + bg[1:]
     log.warning("rejecting non-hex bg_color %r, using default", bg[:32])
     return "0x101010"

@@ -174,7 +174,7 @@ def main() -> int:
             return 1
         _boot_log("server up, opening window")
 
-        _open_window(f"http://{HOST}:{PORT}")
+        _open_window(f"http://{HOST}:{PORT}", server_thread=thread)
         _boot_log("window closed, exiting")
         server.should_exit = True
         return 0
@@ -250,7 +250,7 @@ class _JsApi:
             return {"ok": False, "error": str(exc)[:500]}
 
 
-def _open_window(url: str) -> None:
+def _open_window(url: str, server_thread: threading.Thread | None = None) -> None:
     try:
         import webview  # type: ignore
 
@@ -261,11 +261,16 @@ def _open_window(url: str) -> None:
         _boot_log(f"webview failed ({_wv_exc!r}) — falling back to browser")
         print(f"pywebview failed ({_wv_exc!r}) — opening in browser: {url}")
         webbrowser.open(url)
-        try:
-            while True:
-                time.sleep(3600)
-        except KeyboardInterrupt:
-            pass
+        # Don't spin forever with no window: wait for the server thread to
+        # stop, so closing the browser/terminating uvicorn exits the exe.
+        if server_thread is not None:
+            server_thread.join()
+        else:
+            try:
+                while True:
+                    time.sleep(3600)
+            except KeyboardInterrupt:
+                pass
 
 
 if __name__ == "__main__":

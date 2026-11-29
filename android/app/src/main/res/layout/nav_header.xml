@@ -6,6 +6,13 @@
     android:orientation="vertical"
     android:padding="20dp">
 
+    <!-- Filled in at runtime with the status-bar height, so the header
+         never sits under the notification icons. -->
+    <View
+        android:id="@+id/navHeaderTopSpacer"
+        android:layout_width="match_parent"
+        android:layout_height="0dp" />
+
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"

@@ -474,10 +474,16 @@ def _en_word_median(model, result, vocals_asr_path: str, lead_raw_path: str,
         if dense:
             if binds[k] >= 0:
                 starts[k] = float(b_words[binds[k]][1])
+                # The start is being replaced — the old end no longer
+                # belongs to that start. Without this the word becomes a
+                # 30 ms flash (or a long smear) after _hygiene.
+                ends[k] = float(b_words[binds[k]][2])
                 n_used += 1
         elif binds[k] >= 0 and c_for_flat[k] is not None:
             starts[k] = float(np.median([
                 starts[k], b_words[binds[k]][1], c_for_flat[k]]))
+            # LA (member C) supplies starts only, so blend the two ends.
+            ends[k] = float(np.median([ends[k], b_words[binds[k]][2]]))
             n_used += 1
     # member dump for offline diagnosis
     _EN_MEDIAN_DEBUG.clear()
@@ -614,7 +620,8 @@ def align_lyrics_ensemble(model, vocals_asr_path: str, lead_raw_path: str,
             if getattr(s, "word_ctc_source", "mix") == "mix" and Path(mix_path).exists():
                 ctc_audio = mix_path
             w_result, _ = word_ctc.refine_word_timings(
-                w_result, ctc_audio, s, onset_audio_path=lead_raw_path)
+                w_result, ctc_audio, s,
+                onset_audio_path=lead_raw_path, diagnostics=False)
         except Exception as exc:
             log.warning("Word CTC ensemble failed (%s); keeping stable-ts words.", exc)
     return w_result

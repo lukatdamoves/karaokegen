@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KaraokeGen</string>
+
+    <string name="main_title">KaraokeGen</string>
+    <string name="main_subtitle">Paste a YouTube link. The app downloads the audio, drafts the karaoke timing in the cloud, then opens the editor — drag the words, then render the MP4.</string>
+
+    <string name="youtube_url_label">YouTube link</string>
+    <string name="youtube_url_hint">https://www.youtube.com/watch?v=…</string>
+    <string name="lyrics_label">Lyrics (optional)</string>
+    <string name="lyrics_hint">Paste the lyrics here. Leave empty and the cloud will write them for you.</string>
+    <string name="genre_label">Genre</string>
+    <string name="genre_hiphop">Hiphop / R&amp;B</string>
+    <string name="genre_ballad">Ballad / Pop</string>
+    <string name="language_label">Song language</string>
+    <string name="lang_tagalog">Tagalog / Taglish</string>
+    <string name="lang_english">English</string>
+    <string name="lang_auto">Auto-detect</string>
+    <string name="start">Start</string>
+    <string name="new_job">New job</string>
+    <string name="run_alignment">Run alignment</string>
+    <string name="open_editor">Open editor</string>
+    <string name="transcript_ready_hint">Transcript ready — fix the text in the lyrics box above, then tap “Run alignment”. The timing run reuses the separated audio, so it skips straight to alignment.</string>
+
+    <string name="audio_ready">Audio ready.</string>
+    <string name="player_play">▶ Play</string>
+    <string name="player_pause">⏸ Pause</string>
+    <string name="player_loading">Loading audio…</string>
+    <string name="player_error">Couldn’t play this audio.</string>
+    <string name="cancel_draft">Cancel draft</string>
+    <string name="backend_settings">Backend settings</string>
+    <string name="copy_logs">Copy logs</string>
+    <string name="logs_copied">Logs copied — paste them in chat.</string>
+    <string name="logs_empty">Nothing logged yet — try a download first.</string>
+
+    <string name="draft_ready_title">Draft ready</string>
+
+    <string name="editor_zoom">Zoom</string>
+    <string name="editor_back">← Back</string>
+    <string name="editor_bg_label">Background:</string>
+    <string name="editor_prev">◀ Prev</string>
+    <string name="editor_next">Next ▶</string>
+    <!-- One line on a phone screen (47 chars, 12sp — see the layout):
+         tap to play, DOUBLE-TAP to edit, drag to move/resize. -->
+    <string name="editor_words_hint">Tap a word to play · double-tap to edit · drag word blocks on the waveform to retime</string>
+    <!-- "2nd voice" (backing vocals) for the render, matching the
+         desktop editor: a checkbox (checked by default) + a volume
+         slider 0-200 (default 100). The render sends
+         second_voice = checked and second_voice_gain = slider / 100. -->
+    <string name="editor_sv_label">2nd voice</string>
+    <string name="editor_sv_volume_label">2nd vol</string>
+    <string name="editor_add_line">+ Add line</string>
+    <string name="editor_undo">↩ Undo</string>
+    <string name="editor_render_title">Render karaoke MP4</string>
+    <string name="editor_bg_black">Black</string>
+    <string name="editor_bg_navy">Navy</string>
+    <string name="editor_bg_white">White</string>
+    <string name="editor_render">Render MP4</string>
+    <string name="editor_download">Download MP4</string>
+    <string name="editor_loading">Loading the editor…</string>
+    <string name="editor_no_alignment">Couldn’t load this draft’s timings — try running it again.</string>
+    <string name="editor_no_audio">Vocals audio isn’t available — the timings are still editable.</string>
+    <string name="editor_vocals_downloading">Downloading vocals audio…</string>
+    <string name="editor_vocals_unreadable">Vocals audio couldn’t be read — tap to retry.</string>
+    <string name="editor_saved">Saved to Downloads: %1$s</string>
+    <string name="editor_render_failed">Render failed: %1$s</string>
+    <string name="editor_edit_word">Fix this word</string>
+    <string name="editor_save">Save</string>
+    <string name="editor_cancel">Cancel</string>
+    <string name="editor_delete_line">Delete this line?</string>
+    <string name="editor_no_draft">Run a draft first.</string>
+
+    <string name="nav_home">Home</string>
+    <string name="nav_editor">Editor</string>
+    <string name="nav_jobs">Jobs</string>
+    <string name="nav_header_subtitle">Turn any song into a karaoke video</string>
+    <string name="drawer_open">Open menu</string>
+    <string name="drawer_close">Close menu</string>
+    <string name="jobs_title">Jobs</string>
+    <string name="jobs_empty">No jobs yet — start a song from Home.</string>
+
+    <string name="settings_title">Backend settings</string>
+    <string name="settings_help">The draft runs on your Modal backend (the same one the desktop app uses). This app can’t deploy one. Paste one line: your backend URL and your API key, separated by a space — like the KaraokeNow ReVanced setup.</string>
+    <string name="setup_title">Set up my backend</string>
+    <string name="setup_help">Create a free Modal account, then paste the whole token command Modal gives you. Your own KaraokeGen backend is deployed into YOUR Modal account. The token is used once for that deploy and is never saved on this phone. Already set up before? Paste the same token again to deploy the latest backend onto your existing server, usually under a minute. Brand-new account? The first build takes 5–10 minutes, once only.</string>
+    <string name="backend_ready">Backend ready: %1$s</string>
+    <string name="backend_none">No backend set up yet — paste your Modal token below.</string>
+    <string name="backend_ready_title">✓ Backend ready</string>
+    <string name="backend_stale_title">⚠ Backend needs reconnecting</string>
+    <string name="backend_stale_text">The saved address is outdated — tap “Set up my backend” below to reconnect. It usually takes under a minute.</string>
+    <string name="backend_none_title">No backend set up yet</string>
+    <string name="backend_none_text">Paste your Modal token below and tap “Set up my backend”.</string>
+    <string name="token_label">Modal token command</string>
+    <string name="token_hint">modal token set --token-id ak-… --token-secret as-…</string>
+    <string name="setup_button">Set up my backend</string>
+    <string name="redeploy_backend">Redeploy backend</string>
+    <string name="token_bad">Paste the whole `modal token set …` command from Modal.</string>
+    <string name="setup_contacting">Contacting the setup helper…</string>
+    <string name="setup_done">Your backend is ready — go back and tap Start.</string>
+    <string name="setup_failed">Setup failed — try again.</string>
+    <string name="setup_unreachable">Couldn’t reach the setup helper — check your connection and try again.</string>
+    <string name="check_for_updates">Check for updates</string>
+    <string name="checking_updates">Checking for updates…</string>
+    <string name="up_to_date">You’re up to date.</string>
+    <string name="update_check_failed">Couldn’t check for updates — check your connection and try again.</string>
+
+    <string name="update_available">Update available</string>
+    <string name="update_now">Update</string>
+    <string name="update_later">Later</string>
+    <string name="update_downloading">Downloading update…</string>
+    <string name="update_install_prompt">Tap Update to download and install. Your data and settings are kept.</string>
+    <string name="update_allow_install">Allow this app to install updates first, then tap Update again.</string>
+</resources>

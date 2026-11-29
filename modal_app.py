@@ -23,6 +23,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import threading
@@ -53,6 +54,21 @@ JOB_TTL_S = 7 * 24 * 3600          # 7 days
 RENDERED_MP4_TTL_S = 2 * 3600      # 2 hours
 
 _HEX_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+
+
+def _api_secret():
+    """API key for the web endpoint. Prefer an in-process env var (CI/temp
+    deploys, no secrets on disk); fall back to a local .env for the desktop
+    app's one-click deploy. Missing key => empty secret => API fails closed."""
+    key = os.environ.get("MODAL_API_KEY", "")
+    if key:
+        return modal.Secret.from_dict({"MODAL_API_KEY": key})
+    return modal.Secret.from_dotenv()
+
+
+# Qwen ASR is loaded once per container, not once per English draft.
+_QWEN_MODEL = None
+_QWEN_PROC = None
 
 
 def _runtime_env():
@@ -595,12 +611,29 @@ def _commit_volume(force: bool = False) -> None:
         _last_volume_commit = now
 
 
+def _write_json_atomic(path: Path, data) -> None:
+    """Write JSON via a temp file + rename. The web container reads these
+    files while the GPU container writes them; write_text() truncates the
+    file first, so a read could land on an empty/partial document (500)."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data))
+    os.replace(tmp, path)
+
+
+def _read_json_safe(path: Path, default=None):
+    """Never let a partial/corrupt read take down a polling endpoint."""
+    try:
+        return json.loads(path.read_text())
+    except Exception:
+        return default
+
+
 def _write_progress(work, stage, pct, detail="", filename="progress.json",
                     force_commit=False):
     try:
-        (work / filename).write_text(json.dumps({
+        _write_json_atomic(work / filename, {
             "stage": stage, "pct": pct, "detail": detail,
-        }))
+        })
     except Exception as exc:
         log.debug("progress write failed: %s", exc)
         return
@@ -667,13 +700,17 @@ class Progress:
     def estimate(self, stage, target_pct, duration_s, detail=""):
         """Smoothly advance pct toward target_pct over `duration_s` seconds."""
         self._stop_estimator()
-        self._stop = threading.Event()  # fresh event for this estimator
+        # Bind this estimator to its OWN event. Reading self._stop inside
+        # the thread would make an old thread watch a replacement event if
+        # a new estimate starts within the 2s join window.
+        stop = threading.Event()
+        self._stop = stop
         start_pct = self.pct
         self._write(stage, start_pct, detail)
 
         def run():
             t0 = time.time()
-            while not self._stop.is_set():
+            while not stop.is_set():
                 elapsed = time.time() - t0
                 frac = min(1.0, elapsed / max(0.01, duration_s))
                 eased = frac * frac * (3 - 2 * frac)  # smoothstep
@@ -681,7 +718,7 @@ class Progress:
                 self._write(stage, cur, detail)
                 if frac >= 1.0:
                     break
-                self._stop.wait(0.5)
+                stop.wait(0.5)
 
         self._thread = threading.Thread(target=run, daemon=True)
         self._thread.start()
@@ -732,9 +769,12 @@ def run_transcribe_qwen(vocals_remote_path: str) -> str:
     if not Path(vocals_remote_path).exists():
         raise FileNotFoundError(f"vocals stem not found: {vocals_remote_path}")
 
-    model = Qwen3ASRForConditionalGeneration.from_pretrained(
-        "Qwen/Qwen3-ASR-1.7B-hf", dtype=torch.float16, device_map="cuda:0")
-    proc = AutoProcessor.from_pretrained("Qwen/Qwen3-ASR-1.7B-hf")
+    global _QWEN_MODEL, _QWEN_PROC
+    if _QWEN_MODEL is None or _QWEN_PROC is None:
+        _QWEN_MODEL = Qwen3ASRForConditionalGeneration.from_pretrained(
+            "Qwen/Qwen3-ASR-1.7B-hf", dtype=torch.float16, device_map="cuda:0")
+        _QWEN_PROC = AutoProcessor.from_pretrained("Qwen/Qwen3-ASR-1.7B-hf")
+    model, proc = _QWEN_MODEL, _QWEN_PROC
     inputs = proc.apply_transcription_request(
         audio=str(vocals_remote_path), language="English")
     inputs = inputs.to(model.device, model.dtype)
@@ -790,6 +830,9 @@ def run_draft(audio_b64: str, language: str, lyrics: str,
 
     work = Path(FILES_VOL_PATH) / "jobs" / job_id
     work.mkdir(parents=True, exist_ok=True)
+    # cleanup_volume uses the directory mtime; writing files inside an old
+    # directory does not bump it, so a reused hash could be swept mid-job.
+    work.touch()
     files_vol.reload()
     # Empty language ("") kills stable-ts (it needs a concrete code).
     # Resolve it from the lyrics the user sent; default "tl" when there
@@ -916,9 +959,9 @@ def run_draft(audio_b64: str, language: str, lyrics: str,
                 "Transcription produced no text — check the audio has audible vocals.")
         files_vol.commit()
         try:
-            (work / "transcript.json").write_text(json.dumps({
+            _write_json_atomic(work / "transcript.json", {
                 "job_id": job_id, "transcript": final_text, "duration": dur,
-            }))
+            })
             files_vol.commit()
         except Exception:
             pass
@@ -948,6 +991,16 @@ def run_draft(audio_b64: str, language: str, lyrics: str,
             # Alignment ran on stems that start `lead_in` seconds in; put the
             # timings back on the full-song clock the editor/render use.
             result = shift_result(result, lead_in)
+            # shift_result never raises: a failure would silently leave every
+            # lyric `lead_in` seconds early. Fail the job loudly instead.
+            starts = [float(seg.start) for seg in (result.segments if result else [])
+                      if seg.words]
+            if starts:
+                min_start = min(starts)
+                if min_start < lead_in - 1.0:
+                    raise RuntimeError(
+                        "lead-in timing shift failed (first line at %.2fs, "
+                        "expected >= %.2fs)" % (min_start, lead_in))
         prog.set("aligning", 80, "Line-level alignment complete.")
 
     if result is None:
@@ -975,7 +1028,7 @@ def run_draft(audio_b64: str, language: str, lyrics: str,
 
     # persist for resumability (browser refresh can re-fetch this)
     try:
-        (work / "draft_result.json").write_text(json.dumps(result_dict))
+        _write_json_atomic(work / "draft_result.json", result_dict)
         files_vol.commit()
     except Exception:
         pass
@@ -1007,6 +1060,9 @@ def run_video_separate(audio_b64: str) -> dict:
 
     work = Path(FILES_VOL_PATH) / "jobs" / job_id
     work.mkdir(parents=True, exist_ok=True)
+    # cleanup_volume uses the directory mtime; writing files inside an old
+    # directory does not bump it, so a reused hash could be swept mid-job.
+    work.touch()
     files_vol.reload()
     s = Settings(work_dir=work, align_ensemble=False)
 
@@ -1091,6 +1147,7 @@ def run_render(draft_job_id: str, alignment: dict, final_lyrics: str, bg_color: 
     else:
         ass_text = result_to_ass(result, s)
     ass_path.write_text(ass_text, encoding="utf-8")
+    temp_files = [ass_path]
     prog.set("rendering", 25, "ASS subtitles generated (%s)." % ("word" if use_word else "line"))
 
     try:
@@ -1120,22 +1177,31 @@ def run_render(draft_job_id: str, alignment: dict, final_lyrics: str, bg_color: 
                           instrumental)
     else:
         instrumental = inst_std
-    if not instrumental.exists():
-        raise FileNotFoundError("instrumental not found for job %s" % draft_job_id)
-    prog.set("rendering", 30, "Burning lyrics into video (ffmpeg)...")
-    prog.estimate("rendering", 88, 60, "Rendering video (ffmpeg)...")
-    render_video(instrumental, ass_path, out_path, bg_color, s)
-    prog.set("finalizing", 92, "Finalizing MP4...")
-    try:
-        ass_path.unlink()
-    except OSError:
-        pass
+    if instrumental != inst_std:
+        temp_files.append(instrumental)
 
-    file_id = uuid.uuid4().hex[:12]
-    final_path = Path(FILES_VOL_PATH) / (file_id + ".mp4")
-    shutil.move(str(out_path), str(final_path))
-    files_vol.commit()
-    prog.done("Render complete!")
+    # Temp ASS/bed files are only useful to this attempt. Without finally a
+    # failed render leaves them in the job dir until the 7-day sweep.
+    try:
+        if not instrumental.exists():
+            raise FileNotFoundError("instrumental not found for job %s" % draft_job_id)
+        prog.set("rendering", 30, "Burning lyrics into video (ffmpeg)...")
+        prog.estimate("rendering", 88, 60, "Rendering video (ffmpeg)...")
+        render_video(instrumental, ass_path, out_path, bg_color, s)
+        prog.set("finalizing", 92, "Finalizing MP4...")
+
+        file_id = uuid.uuid4().hex[:12]
+        final_path = Path(FILES_VOL_PATH) / (file_id + ".mp4")
+        shutil.move(str(out_path), str(final_path))
+        files_vol.commit()
+        prog.done("Render complete!")
+    finally:
+        prog._stop_estimator()
+        for tmp in temp_files:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
     return RenderResult(
         file_id=file_id,
@@ -1147,7 +1213,7 @@ def run_render(draft_job_id: str, alignment: dict, final_lyrics: str, bg_color: 
 # ---------------------------------------------------------------------------
 # FastAPI job-queue wrapper
 # ---------------------------------------------------------------------------
-@app.function(image=web_image, volumes={FILES_VOL_PATH: files_vol}, secrets=[modal.Secret.from_dotenv()])
+@app.function(image=web_image, volumes={FILES_VOL_PATH: files_vol}, secrets=[_api_secret()])
 @modal.asgi_app()
 @modal.concurrent(max_inputs=20)
 def api() -> "FastAPI":
@@ -1188,7 +1254,7 @@ def api() -> "FastAPI":
 
     def _check_draft_fields(language: str, genre: str) -> None:
         if (language or "").strip().lower() not in _LANG_OK:
-            raise HTTPException(422, "unsupported language (use tl, en, or auto)")
+            raise HTTPException(422, "unsupported language (use tl, en, or empty for auto)")
         if (genre or "").strip().lower() not in _GENRE_OK:
             raise HTTPException(422, "unsupported genre (use hiphop or ballad)")
 
@@ -1255,7 +1321,8 @@ def api() -> "FastAPI":
         p = Path(FILES_VOL_PATH) / "jobs" / draft_job_id / "progress.json"
         if not _cached_exists(str(p)):
             return {"stage": "starting", "pct": 0, "detail": "Waiting for GPU container..."}
-        return json.loads(p.read_text())
+        return _read_json_safe(
+            p, {"stage": "starting", "pct": 0, "detail": "Progress file not ready..."})
 
     @web.get("/render-progress/{draft_job_id}")
     async def get_render_progress(draft_job_id: str):
@@ -1264,7 +1331,8 @@ def api() -> "FastAPI":
         p = Path(FILES_VOL_PATH) / "jobs" / draft_job_id / "render_progress.json"
         if not _cached_exists(str(p)):
             return {"stage": "starting", "pct": 0, "detail": "Waiting for render container..."}
-        return json.loads(p.read_text())
+        return _read_json_safe(
+            p, {"stage": "starting", "pct": 0, "detail": "Progress file not ready..."})
 
     @web.get("/draft-result/{draft_job_id}")
     async def get_draft_result(draft_job_id: str):
@@ -1273,7 +1341,10 @@ def api() -> "FastAPI":
         p = Path(FILES_VOL_PATH) / "jobs" / draft_job_id / "draft_result.json"
         if not _cached_exists(str(p)):
             raise HTTPException(404, "draft result not found")
-        return json.loads(p.read_text())
+        data = _read_json_safe(p)
+        if data is None:
+            raise HTTPException(409, "draft result is being written — retry shortly")
+        return data
 
     @web.post("/cancel/{call_id}")
     async def cancel_job(call_id: str):
@@ -1289,7 +1360,7 @@ def api() -> "FastAPI":
 
     @web.post("/render")
     async def render(req: RenderRequest):
-        if len(req.model_dump_json()) > MAX_RENDER_JSON_LEN:
+        if len(req.model_dump_json().encode("utf-8")) > MAX_RENDER_JSON_LEN:
             raise HTTPException(413, "render payload too large")
         call = run_render.spawn(
             req.draft_job_id, req.alignment.model_dump(),
@@ -1303,7 +1374,7 @@ def api() -> "FastAPI":
     async def render_word(req: RenderRequest):
         """Word-level alias: forces word highlight regardless of payload value.
         Separate endpoint for experiments; same interface as /render."""
-        if len(req.model_dump_json()) > MAX_RENDER_JSON_LEN:
+        if len(req.model_dump_json().encode("utf-8")) > MAX_RENDER_JSON_LEN:
             raise HTTPException(413, "render payload too large")
         req.word_level = True
         req.highlight = "word"
@@ -1326,9 +1397,12 @@ def api() -> "FastAPI":
             raise HTTPException(404, "job expired")
         except TimeoutError:
             return {"status": "pending", "result": None}
-        except Exception:
+        except Exception as exc:
             log.exception("job %s failed", call_id)
-            return {"status": "error", "error": "job failed"}
+            # Keep the real cause visible to the client instead of a
+            # useless "job failed" that hides every backend error.
+            return {"status": "error",
+                    "error": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
 
     @web.get("/files/{file_id}")
     async def get_file(file_id: str):
@@ -1338,7 +1412,14 @@ def api() -> "FastAPI":
         if not _cached_exists(str(p)):
             raise HTTPException(404, "file not found")
 
-        file_age = time.time() - p.stat().st_mtime
+        # The 5s exists-cache can outlive a concurrent cleanup/auto-delete.
+        # Stat before building the response so a race is a clean 404, not
+        # an unhandled 500.
+        try:
+            file_age = time.time() - p.stat().st_mtime
+        except (FileNotFoundError, OSError):
+            _invalidate_cache(str(p))
+            raise HTTPException(404, "file not found")
         if file_age > 300:
             try:
                 p.unlink()
@@ -1354,7 +1435,10 @@ def api() -> "FastAPI":
                     while chunk := f.read(1024 * 1024):
                         yield chunk
             except (FileNotFoundError, OSError):
-                raise HTTPException(404, "file expired")
+                # Headers are already sent — raising here cannot change
+                # the status, it only corrupts the response body.
+                log.warning("MP4 %s vanished mid-stream", file_id)
+                return
 
         return StreamingResponse(iterfile(), media_type="video/mp4",
                                   headers={"Content-Disposition": "attachment; filename=%s.mp4" % file_id})
@@ -1383,7 +1467,9 @@ def api() -> "FastAPI":
                         while chunk := f.read(1024 * 1024):
                             yield chunk
                 except (FileNotFoundError, OSError):
-                    raise HTTPException(404, "stem expired")
+                    # Headers are already sent; just stop streaming.
+                    log.warning("Stem %s vanished mid-stream", stem_key)
+                    return
 
             return StreamingResponse(iterstem(), media_type=media,
                                      headers={"Content-Disposition":

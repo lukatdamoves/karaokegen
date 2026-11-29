@@ -60,7 +60,13 @@ def stem_paths(work: Path, s: Settings = settings):
 
 def _quiet_third_party():
     import warnings
-    warnings.filterwarnings("ignore")
+    # Scope the noise suppression to the known chatty libraries. A global
+    # "ignore" hid real warnings from the rest of the process.
+    warnings.filterwarnings(
+        "ignore", category=FutureWarning,
+        module=r"audio_separator|torchaudio|transformers|librosa")
+    warnings.filterwarnings(
+        "ignore", category=UserWarning, module=r"audio_separator|torchaudio")
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     os.environ.setdefault("TQDM_DISABLE", "1")
     import logging as _logging
@@ -666,7 +672,10 @@ def strip_confab_result(result):
                     drop[i] = True
             nz = [i for i, t in enumerate(toks) if t]
             for phrase in CONFAB_PHRASES:
-                ptoks = phrase.split()
+                # Same normalization as `toks` above: raw phrase tokens
+                # keep apostrophes ("don't") while `toks` strips them
+                # ("dont"), so confab words were never matched/dropped.
+                ptoks = [t.strip("'\".,!?").lower() for t in phrase.split()]
                 j = 0
                 while j + len(ptoks) <= len(nz):
                     if all(toks[nz[j + k]] == ptoks[k]
@@ -702,6 +711,9 @@ def canonicalize_result(result, s: Settings = settings):
             try:
                 words = list(getattr(seg, "words", None) or [])
                 merged_words = []
+                # Keep the original text when there are no words: the
+                # rewrite below used to blank it first, then try to
+                # restore it from an already-empty string.
                 for w in words:
                     for attr in ("text", "word"):
                         try:
@@ -744,12 +756,11 @@ def canonicalize_result(result, s: Settings = settings):
                     merged_words.append(w)
                 if merged_words != words:
                     seg.words = merged_words
-                seg.text = " ".join(
-                    str(getattr(w, "text", "") or
-                        getattr(w, "word", "")).strip()
-                    for w in merged_words).strip()
-                if not merged_words and getattr(seg, "text", None):
-                    seg.text = str(seg.text).strip()
+                if merged_words:
+                    seg.text = " ".join(
+                        str(getattr(w, "text", "") or
+                            getattr(w, "word", "")).strip()
+                        for w in merged_words).strip()
             except Exception:
                 pass
     except Exception as exc:
@@ -884,10 +895,17 @@ def _clamp_stretched_words(result: AlignmentResult, audio_path, s: Settings = se
             prev_end = float(seg.words[wi - 1].end)
             if float(w.start) - prev_end <= word_gap_trigger_s:
                 continue
+            # A zero-duration word makes the renderer discard EVERY timing
+            # in the line and synthesize uniform ones. Give it a minimal
+            # visible span instead (the 30ms hygiene minimum).
+            min_dur = float(getattr(s, "word_ctc_min_word_dur_s", 0.03))
+            new_end = min(prev_end + min_dur, float(seg.end))
+            if new_end <= prev_end:
+                new_end = prev_end + min_dur
             log.info("Clamped stretched word '%s' [%.2f-%.2f] -> [%.2f-%.2f]",
-                     word_text(w), float(w.start), float(w.end), prev_end, prev_end)
+                     word_text(w), float(w.start), float(w.end), prev_end, new_end)
             w.start = prev_end
-            w.end = prev_end
+            w.end = new_end
         if seg.words:
             seg.end = float(seg.words[-1].end)
     return result
@@ -1222,7 +1240,8 @@ def align_lyrics(model, vocals, text, s: Settings = settings) -> AlignmentResult
     if getattr(s, "word_ensemble", False) and text.strip():
         try:
             from KaraokeGen import word_ctc
-            result, _ = word_ctc.refine_word_timings(result, vocals, s)
+            result, _ = word_ctc.refine_word_timings(
+                result, vocals, s, diagnostics=False)
         except Exception as exc:
             log.warning("Word CTC ensemble failed (%s); keeping stable-ts words.", exc)
 
@@ -1314,6 +1333,9 @@ def _filter_ghost_words(result: AlignmentResult, s: Settings = settings) -> Alig
         for w in seg.words:
             if w is None:
                 continue
+            # Padding tokens are documented as filtered, but the helper
+            # was never called — a high-probability ' ...' could survive
+            # and later receive a real lyric's timing.
             if _is_padding_word(w):
                 removed_words += 1
                 continue

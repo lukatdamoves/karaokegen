@@ -62,20 +62,22 @@ def tagalog_g2p(word: str) -> list[str]:
         # simple heuristic: apply when next-next char is not a vowel)
         if two in DIPHTHONG and (i + 2 >= n or w[i+2] not in "aeiou"):
             phones += DIPHTHONG[two]; i += 2; continue
+        # Check 3-letter digraphs first: "ngg" would otherwise be eaten by
+        # the "ng" rule two lines below and never reach the digraph table.
+        three = w[i:i+3]
+        if three == "ngg":
+            phones += G2P_DIGRAPHS["ngg"]; i += 3; continue
         if two == "ng":
-            # "ng" between two vowels splits n.g (e.g. "mang-aalam" no; "singe"?) -
-            # in Tagalog intervocalic "ng" is always ŋ (e.g. "bango"), keep ŋ
+            # Intervocalic "ng" is always ŋ in Tagalog (e.g. "bango").
             phones += ["ŋ"]; i += 2; continue
         if two in G2P_DIGRAPHS:
             phones += G2P_DIGRAPHS[two]; i += 2; continue
         if c == "c":
             nxt = w[i+1] if i + 1 < n else ""
             phones += ["s"] if nxt in "ei" else ["k"]; i += 1; continue
-        if c == "g":
-            nxt = w[i+1] if i + 1 < n else ""
-            if nxt in "ei":
-                phones += ["dʒ"]; i += 1; continue
-            phones += ["ɡ"]; i += 1; continue
+        # No general g -> dʒ rule: gi/ge are native Tagalog (giliw, gising,
+        # gitara) and take plain /ɡ/. English loans use the j/dy spelling or
+        # an explicit SPECIAL_WORDS entry instead.
         if c in SINGLE and SINGLE[c]:
             phones += SINGLE[c]; i += 1; continue
         if c == "'":

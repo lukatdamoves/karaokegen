@@ -54,7 +54,9 @@ MAX_RENDER_JSON_LEN = 20_000_000
 
 
 class DraftRequest(BaseModel):
-    audio_b64: str = Field(max_length=MAX_AUDIO_B64_LEN)
+    audio_b64: str = Field("", max_length=MAX_AUDIO_B64_LEN)
+    # Web flow: YouTube link instead of uploaded audio (server downloads).
+    youtube_url: str = Field("", max_length=512)
     # ISO-ish short codes only ("tl", "en", "" = auto). Validated again
     # server-side; unknown values are rejected with 422.
     language: str = Field("tl", max_length=8)
@@ -77,6 +79,7 @@ class DraftResult(BaseModel):
     report: str
     vocals_audio_b64: str
     duration: float
+    title: str = ""
 
 
 class RenderRequest(BaseModel):

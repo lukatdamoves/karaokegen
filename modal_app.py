@@ -83,9 +83,11 @@ def _runtime_env():
 # --- image: bake the KaraokeGen package + GPU deps ---
 image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("ffmpeg", "fonts-noto-cjk")
+    .apt_install("ffmpeg", "fonts-noto-cjk", "curl", "unzip")
     .run_commands(
-        "pip install torch==2.4.1 torchvision==0.19.1 torchaudio==2.4.1 --index-url https://download.pytorch.org/whl/cu121"
+        "pip install torch==2.4.1 torchvision==0.19.1 torchaudio==2.4.1 --index-url https://download.pytorch.org/whl/cu121",
+        # Deno: JS runtime yt-dlp needs for YouTube signature/n challenges.
+        "curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh",
     )
     .pip_install(
         # Pinned: newer releases changed multi-stem output handling
@@ -114,6 +116,7 @@ image = (
         "pandas",
         "beartype",
         "soundfile",
+        "yt-dlp>=2025.11",
     )
     .env({
         "PYTHONPATH": "/root",
@@ -650,8 +653,12 @@ class Progress:
     cancels the estimator, so real updates always win.
     """
 
-    def __init__(self, work, throttle_s=1.5, filename="progress.json"):
+    def __init__(self, work, throttle_s=1.5, filename="progress.json",
+                 mirror_work=None):
         self.work = work
+        # YouTube flow: frontend polls a per-request progress id known
+        # before the audio hash exists; mirror every write there too.
+        self.mirror_work = mirror_work
         self.filename = filename
         self.throttle_s = throttle_s
         self.stage = "starting"
@@ -670,12 +677,17 @@ class Progress:
             return
         self._last_write = now
         _write_progress(self.work, stage, pct, detail, self.filename)
+        if self.mirror_work is not None:
+            _write_progress(self.mirror_work, stage, pct, detail, self.filename)
 
     def set(self, stage, pct, detail=""):
         self._stop_estimator()
         self._write(stage, pct, detail)
         # Real checkpoint: sync to the cloud now so the timeline lights up.
         _write_progress(self.work, stage, pct, detail, self.filename, force_commit=True)
+        if self.mirror_work is not None:
+            _write_progress(self.mirror_work, stage, pct, detail,
+                            self.filename, force_commit=True)
 
     def set_detail(self, detail):
         """Update only the detail text (e.g. per-model status) without moving
@@ -727,6 +739,9 @@ class Progress:
         self._stop_estimator()
         self._write("done", 100, detail)
         _write_progress(self.work, "done", 100, detail, self.filename, force_commit=True)
+        if self.mirror_work is not None:
+            _write_progress(self.mirror_work, "done", 100, detail,
+                            self.filename, force_commit=True)
 
 
 @app.function(gpu="T4", timeout=600)
@@ -788,10 +803,91 @@ def run_transcribe_qwen(vocals_remote_path: str) -> str:
     return text
 
 
+# ---------------------------------------------------------------------------
+# YouTube ingest (web flow): server-side yt-dlp download.
+# Modal egress is a datacenter IP, which YouTube bot-walls aggressively.
+# No account cookies (ban risk); rotate player clients that historically
+# bypass the wall (android_vr / tv) before falling back to web clients.
+# ---------------------------------------------------------------------------
+_YT_ID_RE = re.compile(
+    r"(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|live/|embed/)|"
+    r"youtu\.be/)([A-Za-z0-9_-]{11})")
+_YT_MAX_DURATION_S = 600  # 10 minutes
+
+
+def _youtube_video_id(url: str) -> str:
+    m = _YT_ID_RE.search(url or "")
+    return m.group(1) if m else ""
+
+
+def _download_youtube_audio(url: str, prog) -> tuple[bytes, str, float]:
+    """Download best audio for a YouTube URL. Returns (bytes, title, dur).
+    Raises RuntimeError with a user-readable message on failure."""
+    import tempfile
+
+    import yt_dlp
+
+    video_id = _youtube_video_id(url)
+    if not video_id:
+        raise RuntimeError("That is not a valid YouTube link.")
+    if "list=" in url:
+        raise RuntimeError("Playlists are not supported — paste a single video link.")
+    clean_url = "https://www.youtube.com/watch?v=" + video_id
+
+    clients = [["android_vr"], ["tv"], ["web_safari"], ["android"], None]
+    last_err = ""
+    for attempt, client in enumerate(clients):
+        opts = {
+            "quiet": True, "no_warnings": True, "noplaylist": True,
+            "socket_timeout": 30, "retries": 2, "fragment_retries": 2,
+            "format": "bestaudio[ext=m4a]/bestaudio/best",
+            "js_runtimes": {"deno": {}},
+        }
+        if client:
+            opts["extractor_args"] = {"youtube": {"player_client": client}}
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                opts["outtmpl"] = str(Path(tmp) / "audio.%(ext)s")
+                prog.set("downloading", 3 + attempt * 2,
+                         "Fetching from YouTube (attempt %d/%d)…"
+                         % (attempt + 1, len(clients)))
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(clean_url, download=False)
+                    if info.get("is_live"):
+                        raise RuntimeError("Live streams are not supported.")
+                    duration = float(info.get("duration") or 0)
+                    if duration > _YT_MAX_DURATION_S:
+                        raise RuntimeError(
+                            "Video is %d:%02d — max is 10 minutes."
+                            % divmod(int(duration), 60))
+                    title = str(info.get("title") or "karaoke")
+                    prog.set("downloading", 8,
+                             "Downloading audio: %s" % title[:80])
+                    ydl.download([clean_url])
+                files = [p for p in Path(tmp).iterdir() if p.is_file()]
+                if not files:
+                    raise RuntimeError("YouTube download produced no audio file.")
+                data = files[0].read_bytes()
+                if not data:
+                    raise RuntimeError("YouTube download produced an empty file.")
+                prog.set("downloading", 12, "Download complete: %s" % title[:80])
+                return data, title, duration
+        except RuntimeError:
+            raise
+        except Exception as exc:  # bot wall, unavailable, format errors…
+            last_err = str(exc)[:300]
+            log.warning("yt-dlp client %s failed: %s", client, last_err)
+            continue
+    raise RuntimeError(
+        "YouTube blocked the download from the server (bot check). "
+        "Try another video, or retry in a few minutes. Detail: " + last_err)
+
+
 @app.function(gpu="T4", timeout=3600, retries=1, cpu=2, memory=4096)
 def run_draft(audio_b64: str, language: str, lyrics: str,
               genre: str = "hiphop", transcribe_only: bool = False,
-              start_s: float = 0.0) -> dict:
+              start_s: float = 0.0, youtube_url: str = "",
+              progress_id: str = "") -> dict:
     """Heavy GPU job: separate (vocals + instrumental) -> Whisper ->
     stable-ts alignment -> onset-snap. Modal only ever sees audio (video
     files have their audio extracted locally). Stems are cached by audio
@@ -825,7 +921,19 @@ def run_draft(audio_b64: str, language: str, lyrics: str,
     from KaraokeGen.models import DraftResult
     from KaraokeGen.render import from_stable_ts
 
-    audio_bytes = base64.b64decode(audio_b64)
+    # YouTube flow: download first, reporting progress under the
+    # per-request progress_id (audio hash not known until bytes arrive).
+    yt_title = ""
+    mirror_work = None
+    if youtube_url:
+        if progress_id and _HEX_ID_RE.match(progress_id):
+            mirror_work = Path(FILES_VOL_PATH) / "jobs" / progress_id
+            mirror_work.mkdir(parents=True, exist_ok=True)
+        dl_prog = Progress(mirror_work or Path("/tmp"), mirror_work=None)
+        audio_bytes, yt_title, _yt_dur = _download_youtube_audio(
+            youtube_url, dl_prog)
+    else:
+        audio_bytes = base64.b64decode(audio_b64)
     job_id = _audio_hash(audio_bytes)
 
     work = Path(FILES_VOL_PATH) / "jobs" / job_id
@@ -844,8 +952,9 @@ def run_draft(audio_b64: str, language: str, lyrics: str,
         language = "en" if (lyrics or "").strip() and tag_ratio_text(lyrics) < 0.01 else "tl"
     s = Settings(language=language, genre=genre, work_dir=work)
 
-    prog = Progress(work)
-    prog.set("starting", 5, "GPU container ready, writing audio...")
+    prog = Progress(work, mirror_work=mirror_work)
+    prog.set("starting", 15 if youtube_url else 5,
+             "GPU container ready, writing audio...")
 
     inp = work / "input_audio.wav"
     if _input_already_present(work, audio_bytes, job_id):
@@ -1024,6 +1133,7 @@ def run_draft(audio_b64: str, language: str, lyrics: str,
         report=report,
         vocals_audio_b64=vocals_b64,
         duration=dur,
+        title=yt_title,
     ).model_dump()
 
     # persist for resumability (browser refresh can re-fetch this)
@@ -1292,6 +1402,23 @@ def api() -> "FastAPI":
     @web.post("/draft")
     async def draft(req: DraftRequest):
         _check_draft_fields(req.language, req.genre)
+        if req.youtube_url:
+            if not _youtube_video_id(req.youtube_url):
+                raise HTTPException(422, "not a valid YouTube link")
+            if "list=" in req.youtube_url:
+                raise HTTPException(
+                    422, "playlists are not supported — paste a single video link")
+            # Per-request progress id (audio hash unknown until download).
+            progress_id = hashlib.sha256(
+                (req.youtube_url + uuid.uuid4().hex).encode()).hexdigest()[:12]
+            call = run_draft.spawn(
+                "", req.language, req.lyrics, req.genre, False,
+                req.start_s, req.youtube_url, progress_id,
+            )
+            return {"job_id": call.object_id, "draft_job_id": progress_id,
+                    "status": "queued"}
+        if not req.audio_b64:
+            raise HTTPException(422, "send youtube_url or audio_b64")
         audio_bytes = _decode_audio(req.audio_b64)
         draft_job_id = _audio_hash(audio_bytes)
         call = run_draft.spawn(

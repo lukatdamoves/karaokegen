@@ -38,7 +38,6 @@ class SettingsActivity : AppCompatActivity() {
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
 
         binding.setupButton.setOnClickListener { onSetupTapped() }
-        binding.redeployButton.setOnClickListener { onRedeployTapped() }
 
         // Show whether a backend is already set up (and which one),
         // so it is obvious at a glance instead of a blank form.
@@ -118,6 +117,12 @@ class SettingsActivity : AppCompatActivity() {
         }
         setupInProgress = true
         binding.setupButton.isEnabled = false
+        // One button for first setup AND redeploy: if a backend is
+        // already saved, clear any old setup job so this tap starts
+        // a fresh deploy of the latest backend.
+        if (SettingsStore.getBaseUrl(this).isNotEmpty()) {
+            SettingsStore.clearSetupJob(this)
+        }
         // If a setup is already running, just watch that one — don't
         // start a second deploy.
         val pendingJob = SettingsStore.getSetupJob(this)
@@ -133,7 +138,6 @@ class SettingsActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.token_bad, Toast.LENGTH_LONG).show()
             setupInProgress = false
             binding.setupButton.isEnabled = true
-            binding.redeployButton.isEnabled = true
             return
         }
         val (tokenId, tokenSecret) = pair
@@ -163,13 +167,11 @@ class SettingsActivity : AppCompatActivity() {
                 binding.setupStatus.text = e.message ?: getString(R.string.setup_failed)
                 binding.setupProgress.visibility = View.GONE
                 binding.setupButton.isEnabled = true
-                binding.redeployButton.isEnabled = true
             } catch (e: IOException) {
                 AppLog.e("Settings", "Auto-setup failed: no connection")
                 binding.setupStatus.text = getString(R.string.setup_unreachable)
                 binding.setupProgress.visibility = View.GONE
                 binding.setupButton.isEnabled = true
-                binding.redeployButton.isEnabled = true
             } catch (e: CancellationException) {
                 // Leaving the screen (or the phone locking) stops the
                 // watching, not the deploy — it keeps going on the
@@ -182,7 +184,6 @@ class SettingsActivity : AppCompatActivity() {
                 binding.setupStatus.text = getString(R.string.setup_failed)
                 binding.setupProgress.visibility = View.GONE
                 binding.setupButton.isEnabled = true
-                binding.redeployButton.isEnabled = true
             } finally {
                 // Let the next tap through once this attempt is over.
                 // runSetupWatch also resets it; doing it here covers
@@ -192,31 +193,10 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Redeploy button: same one-click flow, but clears any saved setup job
-     * first so this tap starts a FRESH deploy of the latest backend instead
-     * of just watching an old job. The token is still pasted each time —
-     * it is deliberately never stored on the phone.
-     */
-    private fun onRedeployTapped() {
-        if (setupInProgress) {
-            AppLog.d("Settings", "Redeploy tap ignored — setup already running")
-            return
-        }
-        val text = binding.tokenInput.text?.toString().orEmpty()
-        if (SetupClient.parseTokenCommand(text) == null) {
-            Toast.makeText(this, R.string.token_bad, Toast.LENGTH_LONG).show()
-            return
-        }
-        SettingsStore.clearSetupJob(this)
-        onSetupTapped()
-        binding.setupStatus.text = "Redeploying the latest backend…"
-    }
 
     /** Show the setup progress UI (button off, spinner + status on). */
     private fun showSetupWatching() {
         binding.setupButton.isEnabled = false
-        binding.redeployButton.isEnabled = false
         binding.setupProgress.visibility = View.VISIBLE
         binding.setupProgress.isIndeterminate = true
         binding.setupProgress.progress = 0
@@ -270,7 +250,6 @@ class SettingsActivity : AppCompatActivity() {
             binding.setupProgress.visibility = View.GONE
         } finally {
             binding.setupButton.isEnabled = true
-            binding.redeployButton.isEnabled = true
             setupInProgress = false
         }
     }

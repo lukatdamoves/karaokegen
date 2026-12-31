@@ -87,13 +87,12 @@
     <string name="backend_none">No backend set up yet — paste your Modal token below.</string>
     <string name="backend_ready_title">✓ Backend ready</string>
     <string name="backend_stale_title">⚠ Backend needs reconnecting</string>
-    <string name="backend_stale_text">The saved address is outdated — tap “Set up my backend” below to reconnect. It usually takes under a minute.</string>
+    <string name="backend_stale_text">The saved address is outdated — tap “Setup backend” below to reconnect. It usually takes under a minute.</string>
     <string name="backend_none_title">No backend set up yet</string>
-    <string name="backend_none_text">Paste your Modal token below and tap “Set up my backend”.</string>
+    <string name="backend_none_text">Paste your Modal token below and tap “Setup backend”.</string>
     <string name="token_label">Modal token command</string>
     <string name="token_hint">modal token set --token-id ak-… --token-secret as-…</string>
-    <string name="setup_button">Set up my backend</string>
-    <string name="redeploy_backend">Redeploy backend</string>
+    <string name="setup_button">Setup backend</string>
     <string name="token_bad">Paste the whole `modal token set …` command from Modal.</string>
     <string name="setup_contacting">Contacting the setup helper…</string>
     <string name="setup_done">Your backend is ready — go back and tap Start.</string>

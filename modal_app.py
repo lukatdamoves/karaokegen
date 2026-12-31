@@ -830,11 +830,10 @@ def _download_youtube_audio(url: str, prog) -> tuple[bytes, str, float]:
     video_id = _youtube_video_id(url)
     if not video_id:
         raise RuntimeError("That is not a valid YouTube link.")
-    if "list=" in url:
-        raise RuntimeError("Playlists are not supported — paste a single video link.")
+    # list= param is ignored: clean_url below keeps only the video id.
     clean_url = "https://www.youtube.com/watch?v=" + video_id
 
-    clients = [["android_vr"], ["tv"], ["web_safari"], ["android"], None]
+    clients = [["android_vr"], ["ios"], ["mweb"], ["tv_embedded"], ["tv"], ["web_embedded"], ["web_safari"], ["android"], None]
     last_err = ""
     for attempt, client in enumerate(clients):
         opts = {

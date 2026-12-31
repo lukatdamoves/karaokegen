@@ -57,13 +57,14 @@ _HEX_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 
 
 def _api_secret():
-    """API key for the web endpoint. Prefer an in-process env var (CI/temp
-    deploys, no secrets on disk); fall back to a local .env for the desktop
-    app's one-click deploy. Missing key => empty secret => API fails closed."""
+    """API key for the web endpoint: named Modal secret
+    karaokengen-api-key (MODAL_API_KEY), so deploys never depend on a
+    local .env / shell env that can be lost. Env var still overrides for
+    CI/temp deploys."""
     key = os.environ.get("MODAL_API_KEY", "")
     if key:
         return modal.Secret.from_dict({"MODAL_API_KEY": key})
-    return modal.Secret.from_dotenv()
+    return modal.Secret.from_name("karaokengen-api-key")
 
 
 # Qwen ASR is loaded once per container, not once per English draft.
@@ -88,6 +89,12 @@ image = (
         "pip install torch==2.4.1 torchvision==0.19.1 torchaudio==2.4.1 --index-url https://download.pytorch.org/whl/cu121",
         # Deno: JS runtime yt-dlp needs for YouTube signature/n challenges.
         "curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh",
+        # Cloudflare WARP egress (userspace WireGuard, no root): wgcf
+        # registers a free WARP identity at runtime, wireproxy exposes it
+        # as a local SOCKS5 proxy so yt-dlp exits via Cloudflare IPs
+        # instead of Modal's bot-walled datacenter range.
+        "curl -fsSL -o /usr/local/bin/wgcf https://github.com/ViRb3/wgcf/releases/download/v2.3.1/wgcf_2.3.1_linux_amd64 && chmod +x /usr/local/bin/wgcf",
+        "curl -fsSL https://github.com/windtf/wireproxy/releases/download/v1.1.2/wireproxy_linux_amd64.tar.gz | tar -xz -C /usr/local/bin wireproxy && chmod +x /usr/local/bin/wireproxy",
     )
     .pip_install(
         # Pinned: newer releases changed multi-stem output handling
@@ -116,7 +123,8 @@ image = (
         "pandas",
         "beartype",
         "soundfile",
-        "yt-dlp>=2025.11",
+        "yt-dlp[default]>=2026.12.12",
+        "PySocks",  # yt-dlp SOCKS5 support for the WARP proxy
     )
     .env({
         "PYTHONPATH": "/root",
@@ -820,6 +828,74 @@ def _youtube_video_id(url: str) -> str:
     return m.group(1) if m else ""
 
 
+# --- Cloudflare WARP egress -------------------------------------------------
+# Modal egress is a datacenter IP range YouTube bot-walls. Routing yt-dlp
+# through a free WARP tunnel (userspace WireGuard via wireproxy, local
+# SOCKS5) makes requests exit via Cloudflare IPs instead. The WARP identity
+# is registered at runtime and persisted on the files Volume — never baked
+# into the image or code. Verified warp=on via Cloudflare trace before use;
+# cached per container. Any failure => direct egress fallback.
+_WARP_PROXY = "socks5://127.0.0.1:1080"
+_WARP_STATE = {"checked": False, "ok": False, "proc": None}
+
+
+def _warp_trace_ok() -> bool:
+    import subprocess
+    try:
+        r = subprocess.run(
+            ["curl", "-fsS", "-m", "8", "--socks5-hostname", "127.0.0.1:1080",
+             "https://www.cloudflare.com/cdn-cgi/trace"],
+            capture_output=True, text=True, timeout=12)
+        return "warp=on" in r.stdout
+    except Exception:
+        return False
+
+
+def _ensure_warp() -> bool:
+    if _WARP_STATE["checked"]:
+        return _WARP_STATE["ok"]
+    _WARP_STATE["checked"] = True
+    import subprocess
+    import time
+    try:
+        if _warp_trace_ok():  # already running in this container
+            _WARP_STATE["ok"] = True
+            return True
+        warp_dir = Path(FILES_VOL_PATH) / "warp"
+        warp_dir.mkdir(parents=True, exist_ok=True)
+        conf = warp_dir / "wireproxy.conf"
+        if not conf.exists():
+            subprocess.run(["wgcf", "register", "--accept-tos"],
+                           cwd=str(warp_dir), capture_output=True,
+                           text=True, timeout=60, check=True)
+            subprocess.run(["wgcf", "generate"], cwd=str(warp_dir),
+                           capture_output=True, text=True, timeout=60,
+                           check=True)
+            profile = (warp_dir / "wgcf-profile.conf").read_text()
+            conf.write_text(profile.rstrip() +
+                            "\n\n[Socks5]\nBindAddress = 127.0.0.1:1080\n")
+            try:
+                files_vol.commit()
+            except Exception:
+                pass
+        proc = subprocess.Popen(
+            ["wireproxy", "-c", str(conf)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _WARP_STATE["proc"] = proc
+        for _ in range(15):
+            time.sleep(1)
+            if proc.poll() is not None:
+                break
+            if _warp_trace_ok():
+                _WARP_STATE["ok"] = True
+                log.info("WARP egress up (trace warp=on)")
+                return True
+        log.warning("WARP egress unavailable, falling back to direct")
+    except Exception as exc:
+        log.warning("WARP setup failed (%s), direct fallback", exc)
+    return False
+
+
 def _download_youtube_audio(url: str, prog) -> tuple[bytes, str, float]:
     """Download best audio for a YouTube URL. Returns (bytes, title, dur).
     Raises RuntimeError with a user-readable message on failure."""
@@ -833,15 +909,29 @@ def _download_youtube_audio(url: str, prog) -> tuple[bytes, str, float]:
     # list= param is ignored: clean_url below keeps only the video id.
     clean_url = "https://www.youtube.com/watch?v=" + video_id
 
-    clients = [["android_vr"], ["ios"], ["mweb"], ["tv_embedded"], ["tv"], ["web_embedded"], ["web_safari"], ["android"], None]
+    clients = [["mweb"], ["android_vr"], ["tv"], ["web_safari"], ["ios"],
+               ["tv_embedded"], ["web_embedded"], ["android"], None]
+    # WARP egress first (all clients), then direct top-3 as fallback.
+    # No WARP => direct only, all clients.
+    if _ensure_warp():
+        attempts = [(_WARP_PROXY, c) for c in clients] + \
+                   [(None, c) for c in clients[:3]]
+    else:
+        attempts = [(None, c) for c in clients]
     last_err = ""
-    for attempt, client in enumerate(clients):
+    for attempt, (proxy, client) in enumerate(attempts):
         opts = {
             "quiet": True, "no_warnings": True, "noplaylist": True,
             "socket_timeout": 30, "retries": 2, "fragment_retries": 2,
-            "format": "bestaudio[ext=m4a]/bestaudio/best",
+            "format": "bestaudio[ext=m4a]/bestaudio/18/best",
             "js_runtimes": {"deno": {}},
+            "remote_components": ["ejs:github"],
+            "sleep_interval_requests": 1,
         }
+        if proxy:
+            opts["proxy"] = proxy
+        else:
+            opts["source_address"] = "0.0.0.0"  # force IPv4 direct
         if client:
             opts["extractor_args"] = {"youtube": {"player_client": client}}
         try:
@@ -849,7 +939,7 @@ def _download_youtube_audio(url: str, prog) -> tuple[bytes, str, float]:
                 opts["outtmpl"] = str(Path(tmp) / "audio.%(ext)s")
                 prog.set("downloading", 3 + attempt * 2,
                          "Fetching from YouTube (attempt %d/%d)…"
-                         % (attempt + 1, len(clients)))
+                         % (attempt + 1, len(attempts)))
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     info = ydl.extract_info(clean_url, download=False)
                     if info.get("is_live"):

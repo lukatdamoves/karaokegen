@@ -27,8 +27,8 @@ stranger can bill the owner by spamming it):
   * the token is verified with `modal token info` BEFORE any
     deploy is spawned — junk tokens are rejected in seconds with
     no deploy billed;
-  * POST /setup/start is rate-limited per IP (3/hour), globally
-    (50/day), and capped at 2 concurrent deploys;
+  * POST /setup/start is rate-limited per IP (10/hour), globally
+    (200/day), and capped at 2 concurrent deploys;
   * GET /setup/status is rate-limited per IP (30/min) so a job id
     cannot be hammered to enumerate deployed URLs;
   * run_deploy is capped at 30 minutes (a cold first build with
@@ -87,8 +87,8 @@ ratelimit = modal.Dict.from_name(
 # retry or two), and the phone polls status every 4s (15/min) —
 # these caps leave wide headroom for real users while a flood hits
 # a wall in seconds.
-STARTS_PER_IP_PER_HOUR = 3
-STARTS_GLOBAL_PER_DAY = 50
+STARTS_PER_IP_PER_HOUR = 10
+STARTS_GLOBAL_PER_DAY = 200
 MAX_CONCURRENT_DEPLOYS = 2
 STATUS_PER_IP_PER_MIN = 30
 # `modal token info` is one read-only control-plane call; on Modal

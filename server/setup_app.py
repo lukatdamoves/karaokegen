@@ -13,9 +13,10 @@ The deploy runs in a spawned function with the token ONLY in the
 subprocess environment. The token is never logged, never stored,
 and never used for anything except that one deploy. The backend's
 API key is a fresh random key generated per setup (never the
-caller's Modal token) — it is written to a .env next to
-modal_app.py before deploying, so the backend's
-modal.Secret.from_dotenv() picks it up, and it is returned to the
+caller's Modal token) — it is stored as the named Modal secret
+karaokengen-api-key in the caller's account AND passed in the
+deploy environment, so the backend secret always matches the key
+returned to the caller, and it is returned to the
 caller once, in the done job entry. Job state (state + deployed
 URL + API key only) lives in a Modal Dict. Advanced users who
 don't want to trust this helper can deploy modal_app.py
@@ -104,12 +105,8 @@ VALIDATE_TIMEOUT_SEC = 45
 _REPO_ROOT = Path(__file__).parent.parent
 _image = (
     modal.Image.debian_slim(python_version="3.12")
-    # python-dotenv is required: `modal deploy` imports modal_app.py
-    # locally in this container, and the backend's
-    # modal.Secret.from_dotenv() needs it to read the .env we write
-    # (without it the deploy dies immediately with "Need the `dotenv`
-    # package installed"). Same lesson as the ReVanced helper, which
-    # needed httpx for the same reason.
+    # httpx/python-dotenv: `modal deploy` imports modal_app.py
+    # locally in this container; its imports must resolve here.
     .pip_install("modal", "fastapi", "anyio", "httpx", "python-dotenv")
     .add_local_file(
         _REPO_ROOT / "modal_app.py",
@@ -429,10 +426,10 @@ def run_deploy(job_id: str, token_id: str, token_secret: str,
 
     The token lives only in this call's arguments + the subprocess
     environment. Output is scrubbed of the token before recording.
-    A fresh random API key is generated for this backend and written
-    to a .env next to modal_app.py, so the backend's
-    modal.Secret.from_dotenv() picks it up — the key is never the
-    caller's Modal token. The token hash is stored in the job entry
+    A fresh random API key is generated for this backend, stored
+    as the named secret karaokengen-api-key in the caller's
+    account, and passed in the deploy env — the key is never the
+    caller's Modal token, and it always matches the returned key. The token hash is stored in the job entry
     (never served to callers) so a repeat start for the same account
     can find this job instead of spawning a duplicate deploy.
     """
@@ -461,12 +458,27 @@ def run_deploy(job_id: str, token_id: str, token_secret: str,
         except OSError:
             pass
         env["MODAL_CONFIG_PATH"] = config_path
-        # The backend's API key: a fresh random key in a .env next
-        # to modal_app.py, read by modal.Secret.from_dotenv() at
-        # deploy time. Never the caller's Modal token.
+        # The backend's API key: fresh random, never the caller's
+        # Modal token. modal_app.py reads MODAL_API_KEY from the
+        # deploy env, else the named secret karaokengen-api-key —
+        # set BOTH to this key so they can never mismatch (the old
+        # .env-only write was never read, causing 401s after setup).
+        env["MODAL_API_KEY"] = api_key
         (deploy_dir / ".env").write_text(
             f"MODAL_API_KEY={api_key}\n", encoding="utf-8"
         )
+        secret_proc = subprocess.run(
+            [sys.executable, "-m", "modal", "secret", "create",
+             "--force", "--from-dotenv", str(deploy_dir / ".env"),
+             "karaokengen-api-key"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=120, env=env, cwd=str(deploy_dir),
+        )
+        if secret_proc.returncode != 0:
+            raise RuntimeError(
+                "could not store backend API key secret: "
+                + _scrub(secret_proc.stdout or "")[-300:]
+            )
         # The backend image needs LyricsAlignment present.
         _job_set(job_id, {
             "state": "running",

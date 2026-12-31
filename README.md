@@ -1,7 +1,7 @@
 # KaraokeGen
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-![Platform](https://img.shields.io/badge/platform-Windows-0078D6)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Android-0078D6)
 ![Python](https://img.shields.io/badge/python-3.12-blue)
 ![GPU](https://img.shields.io/badge/GPU-Modal-black)
 
@@ -9,7 +9,13 @@ Turn any song into a **karaoke MP4** — studio-style per-word highlighting, tim
 
 Drop in a song, with lyrics or without. KaraokeGen splits out the vocals, transcribes them when you don't provide lyrics, and pins every word to the moment it's sung. Then drag any word on the waveform until it sits perfectly, hit render, and get a 720p karaoke video. Made for **Tagalog / Taglish and English** songs.
 
-## Quick start
+## Quick start (Android)
+
+1. Download the latest `karaokegen-*.apk` from the [Android trial release](https://github.com/lukatdamoves/karaokegen/releases/tag/v0.1.0-trial) and install it. Updates arrive in-app after that.
+2. Open **Backend settings**. New to Modal? Tap **I'm new** — create a free [Modal account](https://modal.com/signup), then a [token](https://modal.com/settings/tokens), paste the whole `modal token set …` command, and tap **Setup backend**. First setup on a new account takes 5–10 minutes; the backend deploys into your own Modal account.
+3. Paste a YouTube link, add lyrics or leave them blank to auto-transcribe, drag words into place, render the MP4.
+
+## Quick start (Windows desktop)
 
 1. Download `KaraokeGen.exe` from the [latest release](https://github.com/lukatdamoves/karaokegen/releases) (or build it yourself with `.\build_exe.ps1` — ffmpeg is bundled, no separate download).
 2. Double-click it. On first launch, open [modal.com](https://modal.com) → **Settings → API Tokens → New Token**, paste the `modal token set --token-id ak-... --token-secret as-...` command it shows into the app, and hit **Save token & Deploy backend**. No terminal needed — the GPU backend deploys itself.
@@ -91,6 +97,8 @@ karaokegen/
 │   ├── word_ctc.py          # whole-song + windowed CTC word timing
 │   └── tagalog_g2p.py       # Tagalog → IPA for the aligner
 ├── modal_app.py             # Modal images, volumes, draft/render jobs, API
+├── android/                 # Android app (Kotlin, native editor)
+├── server/setup_app.py      # one-time setup helper (deploys backend to caller's Modal)
 ├── local_app/
 │   ├── server.py            # FastAPI: serves the UI, proxies to Modal
 │   ├── video.py             # local ffmpeg: audio extract / instrumental remux

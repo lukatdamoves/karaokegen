@@ -111,3 +111,12 @@ tools/*
 !tools/__init__.py
 !tools/eval_timing.py
 !tools/run_draft.py
+
+# --- Android ---
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+*.jks
+*.keystore
+*.apk

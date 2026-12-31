@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install Modal CLI
-        run: pip install "modal==1.6.2" fastapi httpx
+        run: pip install "modal==1.7.1" fastapi httpx
       - name: Deploy setup helper
         env:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}

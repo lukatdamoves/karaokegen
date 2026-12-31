@@ -105,9 +105,12 @@ VALIDATE_TIMEOUT_SEC = 45
 _REPO_ROOT = Path(__file__).parent.parent
 _image = (
     modal.Image.debian_slim(python_version="3.12")
+    # modal pinned: unpinned layer was cached with an old client
+    # that rejected newer workspace image-builder versions
+    # ("You are using '2026.10'"), failing every setup deploy.
     # httpx/python-dotenv: `modal deploy` imports modal_app.py
     # locally in this container; its imports must resolve here.
-    .pip_install("modal", "fastapi", "anyio", "httpx", "python-dotenv")
+    .pip_install("modal==1.7.1", "fastapi", "anyio", "httpx", "python-dotenv")
     .add_local_file(
         _REPO_ROOT / "modal_app.py",
         "/root/karaokegen/modal_app.py",

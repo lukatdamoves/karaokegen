@@ -52,6 +52,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 import zipfile
@@ -422,6 +423,46 @@ def _ensure_lyrics_align(deploy_dir: Path) -> None:
         raise RuntimeError("LyricsAlignment-Multilingual not found after extract")
 
 
+
+def _verify_backend_key(url: str, api_key: str, job_id: str) -> bool:
+    """Poll the deployed backend until the NEW key authenticates.
+
+    A redeploy rotates the API key, but warm containers from the
+    previous deploy can keep serving the OLD key for a while
+    (api_key is captured at container start). Marking setup done
+    immediately handed the app a key the still-warm backend
+    rejected with 401. Require several consecutive authenticated
+    responses (400 invalid-id on a dummy progress id, not 401)
+    before reporting done.
+    """
+    deadline = time.monotonic() + 360
+    consecutive = 0
+    while time.monotonic() < deadline:
+        _job_set(job_id, {
+            "state": "running",
+            "stage": "Verifying backend key",
+            "progress": 96,
+        })
+        try:
+            req = urllib.request.Request(
+                url + "/progress/000000000000",
+                headers={"Authorization": "Bearer " + api_key},
+            )
+            urllib.request.urlopen(req, timeout=30)
+            code = 200
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+        except Exception:
+            code = 0
+        if code in (200, 400, 404, 422):
+            consecutive += 1
+            if consecutive >= 3:
+                return True
+        else:
+            consecutive = 0
+        time.sleep(10)
+    return False
+
 @setup_app.function(image=_image, timeout=1800)
 def run_deploy(job_id: str, token_id: str, token_secret: str,
                token_hash: str) -> None:
@@ -596,7 +637,17 @@ def run_deploy(job_id: str, token_id: str, token_secret: str,
                 f"https://{workspace_found}"
                 "--karaokengen-api.us-east.modal.run"
             )
-        if returncode == 0 and url_found:
+        if returncode == 0 and url_found and not _verify_backend_key(
+                url_found, api_key, job_id):
+            _job_set(job_id, {
+                "state": "error", "stage": "Deploy failed",
+                "progress": 96,
+                "error": "backend deployed but its key did not "
+                         "verify — tap Setup backend again",
+            })
+            print(f"setup {job_id}: key verification timed out",
+                  flush=True)
+        elif returncode == 0 and url_found:
             _job_set(job_id, {
                 "state": "done", "stage": "Deployed",
                 "progress": 100, "url": url_found,

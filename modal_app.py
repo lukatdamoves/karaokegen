@@ -1419,7 +1419,10 @@ def run_render(draft_job_id: str, alignment: dict, final_lyrics: str, bg_color: 
 # ---------------------------------------------------------------------------
 # FastAPI job-queue wrapper
 # ---------------------------------------------------------------------------
-@app.function(image=web_image, volumes={FILES_VOL_PATH: files_vol}, secrets=[_api_secret()])
+# scaledown_window=60: after a setup redeploy rotates the API key,
+# warm containers from the previous deploy must drain fast — they
+# captured the old key at start and would 401 the app's new key.
+@app.function(image=web_image, volumes={FILES_VOL_PATH: files_vol}, secrets=[_api_secret()], scaledown_window=60)
 @modal.asgi_app()
 @modal.concurrent(max_inputs=20)
 def api() -> "FastAPI":

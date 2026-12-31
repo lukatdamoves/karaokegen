@@ -1426,7 +1426,6 @@ def api() -> "FastAPI":
     import asyncio
     import os
     from fastapi import Depends, FastAPI, Header, HTTPException
-    from fastapi.middleware.cors import CORSMiddleware
     from fastapi.responses import StreamingResponse
 
     # The modal.run URL is public: without auth, anyone who finds it can POST
@@ -1444,16 +1443,6 @@ def api() -> "FastAPI":
             raise HTTPException(401, "unauthorized")
 
     web = FastAPI(title="KaraokeGen", dependencies=[Depends(_check_auth)])
-    # KaraokeGen Web (GitHub Pages) calls this API cross-origin with a
-    # Bearer key; CORS only lets the browser read responses, auth above
-    # still gates every endpoint.
-    web.add_middleware(
-        CORSMiddleware,
-        allow_origins=["https://lukatdamoves.github.io"],
-        allow_methods=["GET", "POST"],
-        allow_headers=["Authorization", "Content-Type"],
-    )
-
     # Hard caps as a second line of defense (local app already enforces these).
     MAX_AUDIO_B64 = 100 * 1024 * 1024 * 4 // 3  # ~100 MB decoded
     _CALL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\-_]{3,127}$")

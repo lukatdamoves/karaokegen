@@ -950,6 +950,10 @@ def _download_youtube_audio(url: str, prog) -> tuple[bytes, str, float]:
                             "Video is %d:%02d — max is 10 minutes."
                             % divmod(int(duration), 60))
                     title = str(info.get("title") or "karaoke")
+                    meta = {"title": title, "duration": duration,
+                            "uploader": str(info.get("uploader") or info.get("channel") or ""),
+                            "size_mb": float(info.get("filesize") or info.get("filesize_approx") or 0) / 1048576,
+                            "bitrate_kbps": float(info.get("abr") or info.get("tbr") or 0)}
                     prog.set("downloading", 8,
                              "Downloading audio: %s" % title[:80])
                     ydl.download([clean_url])
@@ -960,7 +964,7 @@ def _download_youtube_audio(url: str, prog) -> tuple[bytes, str, float]:
                 if not data:
                     raise RuntimeError("YouTube download produced an empty file.")
                 prog.set("downloading", 12, "Download complete: %s" % title[:80])
-                return data, title, duration
+                return data, title, duration, meta
         except RuntimeError:
             raise
         except Exception as exc:  # bot wall, unavailable, format errors…
@@ -1013,13 +1017,14 @@ def run_draft(audio_b64: str, language: str, lyrics: str,
     # YouTube flow: download first, reporting progress under the
     # per-request progress_id (audio hash not known until bytes arrive).
     yt_title = ""
+    yt_meta = {}
     mirror_work = None
     if youtube_url:
         if progress_id and _HEX_ID_RE.match(progress_id):
             mirror_work = Path(FILES_VOL_PATH) / "jobs" / progress_id
             mirror_work.mkdir(parents=True, exist_ok=True)
         dl_prog = Progress(mirror_work or Path("/tmp"), mirror_work=None)
-        audio_bytes, yt_title, _yt_dur = _download_youtube_audio(
+        audio_bytes, yt_title, _yt_dur, yt_meta = _download_youtube_audio(
             youtube_url, dl_prog)
     else:
         audio_bytes = base64.b64decode(audio_b64)
@@ -1164,7 +1169,8 @@ def run_draft(audio_b64: str, language: str, lyrics: str,
         except Exception:
             pass
         prog.done("Transcription complete — edit the text, then align.")
-        return {"job_id": job_id, "transcript": final_text, "duration": dur}
+        return {"job_id": job_id, "transcript": final_text, "duration": dur,
+                "title": yt_title, "metadata": yt_meta}
 
     if lyrics.strip():
         # Align-only path: NO transcription happens here (the timeline must
@@ -1224,6 +1230,7 @@ def run_draft(audio_b64: str, language: str, lyrics: str,
         duration=dur,
         title=yt_title,
     ).model_dump()
+    result_dict["metadata"] = yt_meta
 
     # persist for resumability (browser refresh can re-fetch this)
     try:
@@ -1494,9 +1501,6 @@ def api() -> "FastAPI":
         if req.youtube_url:
             if not _youtube_video_id(req.youtube_url):
                 raise HTTPException(422, "not a valid YouTube link")
-            if "list=" in req.youtube_url:
-                raise HTTPException(
-                    422, "playlists are not supported — paste a single video link")
             # Per-request progress id (audio hash unknown until download).
             progress_id = hashlib.sha256(
                 (req.youtube_url + uuid.uuid4().hex).encode()).hexdigest()[:12]
@@ -1532,6 +1536,17 @@ def api() -> "FastAPI":
         Returns {"transcript"} via the job result for user editing; the
         follow-up /draft with edited lyrics reuses cached stems and aligns."""
         _check_draft_fields(req.language, req.genre)
+        if req.youtube_url:
+            if not _youtube_video_id(req.youtube_url):
+                raise HTTPException(422, "not a valid YouTube link")
+            progress_id = hashlib.sha256(
+                (req.youtube_url + uuid.uuid4().hex).encode()).hexdigest()[:12]
+            call = run_draft.spawn(
+                "", req.language, req.lyrics, req.genre, True,
+                req.start_s, req.youtube_url, progress_id,
+            )
+            return {"job_id": call.object_id, "draft_job_id": progress_id,
+                    "status": "queued"}
         audio_bytes = _decode_audio(req.audio_b64)
         draft_job_id = _audio_hash(audio_bytes)
         call = run_draft.spawn(
@@ -1675,6 +1690,7 @@ def api() -> "FastAPI":
         "instrumental": ("instrumental_std.wav", "audio/wav", "instrumental.wav"),
         "second-voice": ("second_voice.wav", "audio/wav", "second_voice.wav"),
         "backing-vocals": ("backing_vocals.wav", "audio/wav", "backing_vocals.wav"),
+        "original": ("input_audio.wav", "audio/wav", "original.wav"),
     }
 
     def _stem_endpoint(stem_key):

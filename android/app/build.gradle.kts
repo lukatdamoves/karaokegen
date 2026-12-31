@@ -11,11 +11,11 @@ android {
         applicationId = "com.lukatdamoves.karaokegen"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
+        versionCode = 44
         // v0.3.16: single Setup backend button (setup + redeploy merged).
         // Bump versionCode on EVERY release — the in-app updater
         // compares it against the APK asset on GitHub Releases.
-        versionName = "0.3.16-trial"
+        versionName = "0.3.17-trial"
     }
 
     // Release signing comes from CI-injected properties (see android/README.md).

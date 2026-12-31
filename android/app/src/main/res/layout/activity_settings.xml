@@ -27,19 +27,13 @@
             android:text="@string/settings_help"
             android:textAppearance="?attr/textAppearanceBodyMedium" />
 
-        <TextView
-            android:layout_width="wrap_content"
+        <Button
+            android:id="@+id/imNewButton"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:text="@string/setup_title"
-            android:textAppearance="?attr/textAppearanceTitleSmall" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="@string/setup_help"
-            android:textAppearance="?attr/textAppearanceBodyMedium" />
+            android:layout_marginTop="12dp"
+            android:text="@string/im_new_button"
+            style="?attr/materialButtonOutlinedStyle" />
 
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/backendCard"

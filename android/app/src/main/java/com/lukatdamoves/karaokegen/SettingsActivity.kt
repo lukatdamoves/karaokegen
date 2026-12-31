@@ -1,8 +1,11 @@
 package com.lukatdamoves.karaokegen
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.lukatdamoves.karaokegen.databinding.ActivitySettingsBinding
@@ -40,6 +43,7 @@ class SettingsActivity : AppCompatActivity() {
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
 
         binding.setupButton.setOnClickListener { onSetupTapped() }
+        binding.imNewButton.setOnClickListener { showImNewDialog() }
 
         // Show whether a backend is already set up (and which one),
         // so it is obvious at a glance instead of a blank form.
@@ -76,6 +80,23 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    /** Tutorial for first-time Modal users: account, then token. */
+    private fun showImNewDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.im_new_title)
+            .setMessage(R.string.im_new_text)
+            .setPositiveButton(R.string.create_modal_account) { _, _ ->
+                startActivity(Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://modal.com/signup")))
+            }
+            .setNeutralButton(R.string.create_token) { _, _ ->
+                startActivity(Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://modal.com/settings/tokens")))
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     /** Show the saved backend (if any) in a big obvious card at the

@@ -110,12 +110,14 @@
                     </com.google.android.material.card.MaterialCardView>
 
                     <TextView
+                        android:id="@+id/mainTitle"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="@string/main_title"
                         android:textAppearance="?attr/textAppearanceHeadlineMedium" />
 
                     <TextView
+                        android:id="@+id/mainSubtitle"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
@@ -123,6 +125,7 @@
                         android:textAppearance="?attr/textAppearanceBodyMedium" />
 
                     <com.google.android.material.textfield.TextInputLayout
+                        android:id="@+id/urlInputLayout"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="20dp"
@@ -138,26 +141,18 @@
                             android:inputType="textUri" />
                     </com.google.android.material.textfield.TextInputLayout>
 
-                    <com.google.android.material.textfield.TextInputLayout
+                    <TextView
+                        android:id="@+id/transcriptTitle"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:hint="@string/lyrics_label"
-                        app:placeholderText="@string/lyrics_hint"
-                        app:boxBackgroundColor="@color/kg_input_bg"
-                        app:boxStrokeColor="@color/text_input_stroke">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/lyricsInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="280dp"
-                            android:gravity="top"
-                            android:inputType="textMultiLine"
-                            android:scrollbars="vertical" />
-                    </com.google.android.material.textfield.TextInputLayout>
+                        android:layout_marginTop="16dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:textAppearance="?attr/textAppearanceTitleMedium"
+                        android:visibility="gone" />
 
                     <!-- Audio player: hear the song while fixing the
-                         lyrics. Shown once the audio file is ready. -->
+                         lyrics. Sits directly below the song title. -->
                     <LinearLayout
                         android:id="@+id/audioPlayer"
                         android:layout_width="match_parent"
@@ -190,9 +185,28 @@
                             android:textAppearance="?attr/textAppearanceBodyMedium" />
                     </LinearLayout>
 
+                    <com.google.android.material.textfield.TextInputLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:hint="@string/lyrics_label"
+                        app:placeholderText="@string/lyrics_hint"
+                        app:boxBackgroundColor="@color/kg_input_bg"
+                        app:boxStrokeColor="@color/text_input_stroke">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/lyricsInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="280dp"
+                            android:gravity="top"
+                            android:inputType="textMultiLine"
+                            android:scrollbars="vertical" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
                     <!-- No checkbox: leaving lyrics empty means "transcribe" automatically. -->
 
                     <TextView
+                        android:id="@+id/genreLabel"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="16dp"
@@ -225,6 +239,7 @@
                          blank language, because the backend accepts "" but its
                          aligner requires a concrete code and dies on "". -->
                     <TextView
+                        android:id="@+id/languageLabel"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="16dp"

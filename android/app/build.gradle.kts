@@ -12,8 +12,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 43
-        // v0.3.8: dark status bar, + New job toolbar button, drawer
-        // header clears the notification bar.
+        // v0.3.16: single Setup backend button (setup + redeploy merged).
         // Bump versionCode on EVERY release — the in-app updater
         // compares it against the APK asset on GitHub Releases.
         versionName = "0.3.16-trial"

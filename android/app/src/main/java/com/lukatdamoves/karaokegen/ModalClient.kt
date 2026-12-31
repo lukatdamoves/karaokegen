@@ -18,7 +18,14 @@ import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 /** Plain-language failure from the Modal backend step. Shown on screen as-is. */
-class ModalError(message: String) : Exception(message)
+open class ModalError(message: String) : Exception(message)
+
+/** The backend rejected the saved API key. The UI turns this into a
+ *  single dialog offering to redeploy or create a new token. */
+class ModalUnauthorizedError(message: String) : ModalError(message)
+
+private const val UNAUTHORIZED_MSG =
+    "Backend rejected the API key (401) — redeploy or make a new token."
 
 data class DraftSubmitted(val jobId: String, val draftJobId: String)
 data class JobResult(val status: String, val result: JSONObject?, val error: String = "")
@@ -90,6 +97,13 @@ class ModalClient(baseUrl: String, private val apiKey: String) {
     private fun authed(url: String): Request.Builder =
         Request.Builder().url(url).addHeader("Authorization", "Bearer $apiKey")
 
+    private fun backendError(resp: Response, text: String): Nothing {
+        if (resp.code == 401) {
+            throw ModalUnauthorizedError(UNAUTHORIZED_MSG)
+        }
+        throw ModalError("Backend said HTTP ${resp.code}: ${text.take(300)}")
+    }
+
     /**
      * Submit a draft (or transcribe-only) job. The audio is base64'd
      * into one JSON body (like the desktop app). A 3 MB song becomes
@@ -122,7 +136,7 @@ class ModalClient(baseUrl: String, private val apiKey: String) {
         client.newCall(req).execute().use { resp ->
             val text = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
-                throw ModalError("Backend said HTTP ${resp.code}: ${text.take(300)}")
+                throw backendError(resp, text)
             }
             val json = JSONObject(text)
             val jobId = json.optString("job_id")
@@ -140,7 +154,7 @@ class ModalClient(baseUrl: String, private val apiKey: String) {
         client.newCall(req).execute().use { resp ->
             val text = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
-                throw ModalError("Backend said HTTP ${resp.code}: ${text.take(300)}")
+                throw backendError(resp, text)
             }
             val json = JSONObject(text)
             return JobResult(
@@ -156,6 +170,7 @@ class ModalClient(baseUrl: String, private val apiKey: String) {
         return try {
             val req = authed("$base/progress/$draftJobId").get().build()
             client.newCall(req).execute().use { resp ->
+                if (resp.code == 401) throw ModalUnauthorizedError(UNAUTHORIZED_MSG)
                 if (!resp.isSuccessful) return null
                 val json = JSONObject(resp.body?.string() ?: return null)
                 ProgressInfo(
@@ -164,6 +179,8 @@ class ModalClient(baseUrl: String, private val apiKey: String) {
                     json.optString("detail")
                 )
             }
+        } catch (e: ModalUnauthorizedError) {
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -193,7 +210,7 @@ class ModalClient(baseUrl: String, private val apiKey: String) {
         client.newCall(req).execute().use { resp ->
             val text = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
-                throw ModalError("Backend said HTTP ${resp.code}: ${text.take(300)}")
+                throw backendError(resp, text)
             }
             return JSONObject(text)
         }
@@ -205,9 +222,12 @@ class ModalClient(baseUrl: String, private val apiKey: String) {
             val path = if (render) "render-progress" else "progress"
             val req = authed("$base/$path/$draftJobId").get().build()
             client.newCall(req).execute().use { resp ->
+                if (resp.code == 401) throw ModalUnauthorizedError(UNAUTHORIZED_MSG)
                 if (!resp.isSuccessful) return null
                 JSONObject(resp.body?.string() ?: return null)
             }
+        } catch (e: ModalUnauthorizedError) {
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -218,9 +238,12 @@ class ModalClient(baseUrl: String, private val apiKey: String) {
         return try {
             val req = authed("$base/draft-result/$draftJobId").get().build()
             client.newCall(req).execute().use { resp ->
+                if (resp.code == 401) throw ModalUnauthorizedError(UNAUTHORIZED_MSG)
                 if (!resp.isSuccessful) return null
                 JSONObject(resp.body?.string() ?: return null)
             }
+        } catch (e: ModalUnauthorizedError) {
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -235,7 +258,7 @@ class ModalClient(baseUrl: String, private val apiKey: String) {
         client.newCall(req).execute().use { resp ->
             val text = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
-                throw ModalError("Backend said HTTP ${resp.code}: ${text.take(300)}")
+                throw backendError(resp, text)
             }
             return JSONObject(text)
         }
@@ -254,6 +277,11 @@ class ModalClient(baseUrl: String, private val apiKey: String) {
         if (!resp.isSuccessful) {
             val text = try { resp.body?.string() ?: "" } catch (_: Exception) { "" }
             resp.close()
+            if (resp.code == 401) {
+                throw ModalUnauthorizedError(
+                    "Backend rejected the API key (401) — redeploy or make a new token."
+                )
+            }
             throw ModalError("Backend said HTTP ${resp.code}: ${text.take(300)}")
         }
         val body = resp.body

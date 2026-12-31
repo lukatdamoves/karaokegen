@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
@@ -73,6 +74,8 @@ class MainActivity : AppCompatActivity() {
     private var renderLastPct = 0
     private var draftWaitStart = 0L
     private var pendingUpdate: UpdateManager.UpdateInfo? = null
+    // Guard so one 401 shows one dialog even when several calls fail at once.
+    private var authDialogShown = false
     // Last downloaded audio, so "Run alignment" (the follow-up /draft
     // after a transcript) reuses the file already on disk instead of
     // downloading the same song again. Same URL + file still present.
@@ -273,6 +276,15 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        // Cold start (and any relaunch) is always a fresh job. The Jobs
+        // list still keeps history — nothing is deleted here.
+        resetForNewJob(cancelBackend = false, showToast = false)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Refresh on every return (e.g. from Backend settings) — otherwise
+        // an update found there never shows up here until a cold restart.
         checkForUpdateSilently()
     }
 
@@ -298,8 +310,12 @@ class MainActivity : AppCompatActivity() {
      * form fields are cleared, so the next Start is a fresh download and
      * draft (no reuse of the previous song's audio).
      */
-    private fun startNewJob() {
-        if (flowJob?.isActive == true) onCancel()
+    private fun startNewJob() = resetForNewJob(cancelBackend = true, showToast = true)
+
+    private fun resetForNewJob(cancelBackend: Boolean, showToast: Boolean) {
+        // On launch we only reset the UI; a job still running on Modal is
+        // left alone (the toolbar + button explicitly cancels it).
+        if (cancelBackend && flowJob?.isActive == true) onCancel()
         flowJob = null
         editorRenderJob?.cancel()
         editorRenderJob = null
@@ -350,13 +366,17 @@ class MainActivity : AppCompatActivity() {
         binding.audioProgress.visibility = View.GONE
         binding.draftProgress.visibility = View.GONE
         saveHomeForm()
+        setHomeIntroVisible(true)
+        setTranscriptUi(false)
         showHome()
         binding.urlInput.clearFocus()
         binding.lyricsInput.clearFocus()
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(binding.root.windowToken, 0)
         binding.homeView.post { binding.homeView.scrollTo(0, 0) }
-        Toast.makeText(this, "New job — paste a link to start", Toast.LENGTH_SHORT).show()
+        if (showToast) {
+            Toast.makeText(this, "New job — paste a link to start", Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onDestroy() {
@@ -634,12 +654,14 @@ class MainActivity : AppCompatActivity() {
                     return file
                 }
             } catch (e: ModalError) {
+                if (handleBackendError(e)) break
                 // 404 = the stem is gone; retrying cannot help.
                 if (e.message?.contains("404") == true) break
                 AppLog.e("Editor", "Vocals download attempt $attempt failed: ${e.message}")
             } catch (e: IOException) {
                 AppLog.e("Editor", "Vocals download attempt $attempt failed: ${e.message}")
             } catch (e: Exception) {
+                if (handleBackendError(e)) break
                 AppLog.e("Editor", "Vocals download attempt $attempt failed: ${e.message}")
                 break
             }
@@ -1452,6 +1474,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (e: ModalError) {
+                if (handleBackendError(e)) return@launch
                 AppLog.e("Editor", "Render failed: ${e.message}")
                 binding.editorRenderStatus.text =
                     getString(R.string.editor_render_failed, e.message ?: "Backend error.")
@@ -1460,6 +1483,7 @@ class MainActivity : AppCompatActivity() {
                 binding.editorRenderStatus.text =
                     getString(R.string.editor_render_failed, e.message ?: "No connection.")
             } catch (e: Exception) {
+                handleBackendError(e)
                 AppLog.e("Editor", "Render failed: ${e.message}")
                 binding.editorRenderStatus.text =
                     getString(R.string.editor_render_failed, e.message ?: "Something went wrong.")
@@ -1494,6 +1518,7 @@ class MainActivity : AppCompatActivity() {
                     binding.editorDownloadButton.isEnabled = true
                 }
             } catch (e: Exception) {
+                handleBackendError(e)
                 AppLog.e("Editor", "MP4 download failed: ${e.message}")
                 withContext(Dispatchers.Main) {
                     binding.editorRenderStatus.text =
@@ -1546,6 +1571,7 @@ class MainActivity : AppCompatActivity() {
                 android.net.Uri.fromFile(file)
             }
         } catch (e: Exception) {
+            handleBackendError(e)
             AppLog.e("Editor", "Save to Downloads failed: ${e.message}")
             null
         }
@@ -1569,6 +1595,7 @@ class MainActivity : AppCompatActivity() {
         for (job in jobs) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
                 setPadding(pad, pad, pad, pad)
                 isClickable = true
                 isFocusable = true
@@ -1582,6 +1609,12 @@ class MainActivity : AppCompatActivity() {
                 )
                 setBackgroundResource(outValue.resourceId)
                 setOnClickListener {
+                    if (job.status == "transcript") {
+                        // No alignment exists yet — reopen the lyric-fixing
+                        // step instead of jumping into an empty editor.
+                        openTranscriptJob(job)
+                        return@setOnClickListener
+                    }
                     // Open a PREVIOUS job: force a reload even for
                     // the same draft, so a re-tap retries after a
                     // failed load.
@@ -1594,7 +1627,7 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
-                )
+                ).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
             }
             val titleView = TextView(this).apply {
                 text = job.title
@@ -1618,6 +1651,9 @@ class MainActivity : AppCompatActivity() {
                 minHeight = xMin
                 minWidth = xMin
                 gravity = android.view.Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(xMin, xMin).apply {
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
                 setPadding(pad, pad, pad, pad)
                 setTextColor(getColor(R.color.kg_error))
                 setOnClickListener {
@@ -1649,8 +1685,84 @@ class MainActivity : AppCompatActivity() {
         rebuildJobsList()
     }
 
+    /** Reopen a transcribe-only job at the lyric-fixing step. The audio
+     *  cache is in-memory only, so Run alignment downloads it again. */
+    private fun openTranscriptJob(job: JobStore.JobEntry) {
+        flowJob?.cancel()
+        flowJob = null
+        releasePlayer()
+        releaseEditorPlayer()
+        editorRenderJob?.cancel()
+        editorRenderJob = null
+        loadedEditorDraft = null
+        editorAlignment = null
+        cachedAudioUrl = null
+        cachedResolved = null
+        cachedSendFile = null
+        currentJobId = null
+        userCancelled = false
+        binding.urlInput.setText(job.url)
+        binding.lyricsInput.setText(job.transcript)
+        setHomeIntroVisible(false)
+        setTranscriptUi(true, job.title)
+        binding.startButton.text = getString(R.string.run_alignment)
+        // The audio cache is in-memory only, so fetch the song again for
+        // preview while the user fixes the transcript.
+        playerRevealAllowed = true
+        binding.audioPlayer.visibility = View.GONE
+        binding.audioResult.visibility = View.GONE
+        binding.audioStatus.text = ""
+        binding.draftStatus.text = ""
+        clearError()
+        setRunning(false)
+        showHome()
+        binding.homeView.post { binding.homeView.scrollTo(0, 0) }
+        Toast.makeText(this, "Fix the lyrics, then tap Run alignment", Toast.LENGTH_SHORT).show()
+
+        val url = job.url.trim()
+        if (url.isEmpty()) return
+        lifecycleScope.launch {
+            val ready = withContext(Dispatchers.IO) {
+                try {
+                    val r = YoutubeAudio.resolve(url)
+                    val safeName = r.title
+                        .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+                        .take(80).ifEmpty { "song" }
+                    val audioFile = File(
+                        getExternalFilesDir(Environment.DIRECTORY_MUSIC),
+                        "KaraokeGen/$safeName.${r.suffix}"
+                    )
+                    YoutubeAudio.download(r.audioUrl, audioFile) { _, _ -> }
+                    var sendFile = audioFile
+                    if (audioFile.extension.lowercase() != "mp3") {
+                        val mp3 = File(audioFile.parentFile,
+                            "${audioFile.nameWithoutExtension}.mp3")
+                        if (AudioConvert.toMp3(audioFile, mp3)) {
+                            runCatching { audioFile.delete() }
+                            sendFile = mp3
+                        }
+                    }
+                    cachedAudioUrl = url
+                    cachedResolved = r
+                    cachedSendFile = sendFile
+                    true
+                } catch (e: Exception) {
+                    AppLog.e("Main", "Couldn't reload preview audio: ${e.message}")
+                    false
+                }
+            }
+            if (ready && playerRevealAllowed &&
+                binding.homeView.visibility == View.VISIBLE
+            ) {
+                cachedSendFile?.let { setupAudioPlayer(it) }
+                binding.audioPlayer.visibility = View.VISIBLE
+            }
+        }
+    }
+
     private fun jobStatusLabel(status: String): String = when (status) {
         "done" -> "Done"
+        "transcript" -> "Fix lyrics"
         "error" -> "Failed"
         else -> "Running…"
     }
@@ -1881,6 +1993,65 @@ class MainActivity : AppCompatActivity() {
         binding.errorText.visibility = View.GONE
     }
 
+    /** Once a transcript is ready the link/intro are not needed — the
+     *  remaining step is fixing lyrics and running alignment. */
+    private fun setHomeIntroVisible(visible: Boolean) {
+        val v = if (visible) View.VISIBLE else View.GONE
+        binding.mainTitle.visibility = v
+        binding.mainSubtitle.visibility = v
+        binding.urlInputLayout.visibility = v
+    }
+
+    /** Transcript step: show only the song title above the lyrics box.
+     *  Genre/language no longer matter (the stems are already made) and
+     *  the long helper paragraph just adds noise. */
+    private fun setTranscriptUi(active: Boolean, songTitle: String = "") {
+        val controls = if (active) View.GONE else View.VISIBLE
+        binding.genreLabel.visibility = controls
+        binding.genreGroup.visibility = controls
+        binding.languageLabel.visibility = controls
+        binding.languageGroup.visibility = controls
+        binding.transcriptTitle.visibility =
+            if (active) View.VISIBLE else View.GONE
+        binding.transcriptTitle.text = songTitle
+        if (active) {
+            binding.draftResult.visibility = View.GONE
+            binding.audioResult.visibility = View.GONE
+        }
+    }
+
+    /**
+     * One clear popup when the backend rejects the saved API key. Safe to
+     * call from any thread (job polls, render, stem downloads all fail
+     * independently and would otherwise show three different errors).
+     */
+    private fun handleBackendError(e: Exception): Boolean {
+        if (e !is ModalUnauthorizedError) return false
+        if (authDialogShown) return true
+        authDialogShown = true
+        runOnUiThread {
+            AlertDialog.Builder(this)
+                .setTitle("Backend key rejected")
+                .setMessage(
+                    "The backend rejected your saved API key (401). " +
+                        "Redeploy your backend with your Modal token, or create a new token in Modal."
+                )
+                .setPositiveButton("Redeploy / new token") { _, _ ->
+                    startActivity(Intent(this, SettingsActivity::class.java))
+                }
+                .setNeutralButton("Modal tokens") { _, _ ->
+                    startActivity(
+                        Intent(Intent.ACTION_VIEW,
+                            Uri.parse("https://modal.com/settings/tokens"))
+                    )
+                }
+                .setNegativeButton("Later", null)
+                .setOnDismissListener { authDialogShown = false }
+                .show()
+        }
+        return true
+    }
+
     private fun setRunning(running: Boolean) {
         binding.startButton.isEnabled = !running
         binding.cancelButton.visibility = if (running) View.VISIBLE else View.GONE
@@ -2051,7 +2222,7 @@ class MainActivity : AppCompatActivity() {
                 currentJobId = submitted.jobId
                 JobStore.record(
                     this@MainActivity, resolved.title,
-                    submitted.draftJobId, submitted.jobId
+                    submitted.draftJobId, submitted.jobId, url
                 )
                 AppLog.d("Main", "Draft submitted: job=${submitted.jobId} draft=${submitted.draftJobId}")
                 binding.audioStatus.text = ""
@@ -2145,6 +2316,7 @@ class MainActivity : AppCompatActivity() {
                 binding.audioStatus.text = ""
                 binding.draftStatus.text = ""
             } catch (e: ModalError) {
+                if (handleBackendError(e)) return@launch
                 AppLog.e("Main", "Draft failed: ${e.message}")
                 showError(e.message ?: "Backend error.")
                 binding.draftStatus.text = ""
@@ -2153,6 +2325,7 @@ class MainActivity : AppCompatActivity() {
                 showError("Couldn't reach the backend — check the URL and your connection.")
                 binding.audioStatus.text = ""
             } catch (e: Exception) {
+                if (handleBackendError(e)) return@launch
                 if (userCancelled) {
                     userCancelled = false
                     AppLog.d("Main", "Cancelled — no error shown")
@@ -2207,9 +2380,13 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             binding.lyricsInput.setText(transcript)
+            // Remember this job is still at the lyric-fixing step so a
+            // Jobs tap reopens the form, not the (nonexistent) editor.
+            JobStore.saveTranscript(this, draftJobId, transcript)
+            // Link/intro are done with; a title + the lyrics box are enough.
+            setHomeIntroVisible(false)
+            setTranscriptUi(true, songTitle)
             binding.draftStatus.text = ""
-            binding.draftResult.text = getString(R.string.transcript_ready_hint)
-            binding.draftResult.visibility = View.VISIBLE
             binding.startButton.text = getString(R.string.run_alignment)
             // The transcript is in the box — now the player may show,
             // so the song can be heard while the lyrics are fixed.

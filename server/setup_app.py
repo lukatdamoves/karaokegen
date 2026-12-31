@@ -621,8 +621,16 @@ def run_deploy(job_id: str, token_id: str, token_secret: str,
 @modal.asgi_app()
 def api():
     from fastapi import FastAPI
+    from fastapi.middleware.cors import CORSMiddleware
 
     web = FastAPI()
+    # KaraokeGen Web (GitHub Pages) may call setup cross-origin.
+    web.add_middleware(
+        CORSMiddleware,
+        allow_origins=["https://lukatdamoves.github.io"],
+        allow_methods=["GET", "POST"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
 
     @web.get("/health")
     def health():
